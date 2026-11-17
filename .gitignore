@@ -1,0 +1,23 @@
+# env & secrets(真实值绝不进仓库)
+.env
+.env.*
+!.env.example
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# node
+node_modules/
+dist/
+*.local
+
+# misc
+.DS_Store
+*.log
