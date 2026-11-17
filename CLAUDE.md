@@ -86,5 +86,6 @@ make revision m="说明"  # alembic 自动生成迁移
 ## 环境注意
 
 - host 的 PostgreSQL(5432)与本项目无关,不要连接、不要停止它。
+- **本机 Docker bridge 网络故障**(veth EOPNOTSUPP,内核 7.2 + Docker 29.9.2;`--network none/host` 正常):`docker-compose.dev.yml` 临时用 `network_mode: host` + 容器内只绑 127.0.0.1(PG 5433 / Redis 6379)。Docker 修复后可恢复 bridge+ports 写法;**Phase 7 本地验证 prod compose 时注意同样问题**(服务器上不受影响则按原方案)。
 - Python 3.14 较新:若依赖缺 wheel,先与维护者讨论再回退(备选:compose 加 python:3.12 容器跑后端)。
 - 本机磁盘余量约 17G:注意 Docker 镜像体积,及时清理 dangling 镜像。

@@ -1,0 +1,42 @@
+# 校 ACM 协会训练管理系统
+
+签到 + 抽签 + 数据看板 —— Vue3 + FastAPI + PostgreSQL + Redis 全栈 MVP,真实部署(Nginx 反代 + HTTPS)。
+
+> 项目按阶段交付中(P0 骨架 → P8 部署与压测)。架构决策、开发约定与服务器红线见 [CLAUDE.md](./CLAUDE.md)。
+
+## 本地一键启动
+
+前置:Docker(PG+Redis 用)、Python 3.12+、Node 20+、pnpm。
+
+```bash
+cp .env.example backend/.env    # 填入 JWT_SECRET(openssl rand -hex 32)与 ADMIN_PASSWORD
+make dev-up                     # PostgreSQL → 127.0.0.1:5433,Redis → 127.0.0.1:6379
+make backend-install && make backend     # 后端 :8000,OpenAPI 文档 /api/docs
+make frontend-install && make frontend   # 前端 :5173(开发代理 /api → :8000)
+```
+
+注意:本机若已有 PostgreSQL 占用 5432,本项目 dev PG 固定映射 **5433**,互不干扰。
+
+## 架构说明
+
+(Phase 6/8 完善:请求流、数据模型、Redis 用途、部署拓扑图)
+
+## API 文档
+
+后端启动后访问 `http://localhost:8000/api/docs`(FastAPI 自动生成 OpenAPI)。
+
+## 测试
+
+```bash
+make test                                  # pytest 全量(需先 make dev-up)
+cd backend && .venv/bin/pytest tests/test_health.py -v   # 单个测试文件
+make loadtest URL=http://localhost:8000 C=100            # 压测(Phase 3 起可用)
+```
+
+## 部署
+
+(Phase 7/8 完善:`deploy/` 产物说明、certbot 步骤、回滚步骤)
+
+## 压测真实数据
+
+(Phase 8 部署后填写:100 并发签到的真实成功率与 P50/P95/P99,数据来自 `backend/scripts/loadtest.py` 原始输出,不做修饰)

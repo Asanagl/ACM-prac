@@ -1,0 +1,38 @@
+# 本地开发依赖:PostgreSQL 16 + Redis 7
+#
+# ⚠ 本机 Docker bridge/veth 网络故障(veth pair: operation not supported,
+#   内核 7.2.11-arch + Docker 29.9.2,--network none/host 正常、bridge 全挂),
+#   开发环境临时改用 host 网络模式:容器内显式只绑 127.0.0.1,PG 用 5433 避开 host 自有 PG(5432)。
+#   Docker 网络修复后(如 sudo systemctl restart docker / 升级 docker 后验证),可恢复 bridge + ports 映射写法。
+# 这里的用户名/密码仅为本地开发占位,生产环境走 deploy/docker-compose.prod.yml + 服务器 env。
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: acm-dev-postgres
+    network_mode: host
+    environment:
+      POSTGRES_USER: acm
+      POSTGRES_PASSWORD: acm_dev_only
+      POSTGRES_DB: acm
+    command: postgres -c port=5433 -c listen_addresses=127.0.0.1
+    volumes:
+      - acm_dev_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5433 -U acm -d acm"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    container_name: acm-dev-redis
+    network_mode: host
+    command: redis-server --bind 127.0.0.1 --port 6379 --save ''
+    healthcheck:
+      test: ["CMD", "redis-cli", "-h", "127.0.0.1", "-p", "6379", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  acm_dev_pgdata:
