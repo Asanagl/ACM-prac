@@ -57,10 +57,10 @@ make revision m="说明"  # alembic 自动生成迁移
 ## 架构决策(改动任何一条需先与维护者讨论)
 
 1. **签到并发幂等**:靠 DB 约束 `UNIQUE(session_id, member_id)` + `INSERT ... ON CONFLICT DO NOTHING`(PG 方言);服务层按 rowcount 区分首签/重复,两者都返回 200(幂等)。**不用应用层锁**,数据库约束是唯一事实来源。
-2. **限流**:公开签到端点按 `IP+学号` Redis 滑动窗口(5 次/分钟),防爆刷。
+2. **限流**:公开签到端点按 `IP+学号` Redis 滑动窗口(5 次/分钟),防爆刷;`POST /api/auth/login` 按 IP 走同一套限流基建(Phase 3 落地,维护者决策 2026-11-18),与已上线的登录失败 warning 审计日志互补。
 3. **缓存**:签到码 → 场次信息进 Redis(TTL 60s;场次变更时主动失效)。Redis 只有这两个用途,不做过度缓存。
 4. **抽签公平可复查**:`seed = secrets.token_hex(16)`,`random.Random(seed).sample(pool, n)`;pool 为该场次当前签到池(按学号排序),`pool_snapshot` + `seed` 入库 → 第三方可离线复现结果。空池 409,n<1 或 n>池 422。每场可多次抽签,同一人可被多轮抽中(MVP 语义)。
-5. **鉴权**:单管理员账号;`ADMIN_PASSWORD`、`JWT_SECRET` 只走环境变量,绝不进仓库;登录用 `secrets.compare_digest` 恒时比较;PyJWT HS256,12h 过期,claims `sub/iss/aud/iat/exp` 校验时全部必需(无 exp 的永久 token 直接拒绝),iss/aud 固定用途,为后续第二种 token(如成员签到令牌)预留区分。无注册、无多角色。登录失败记 warning 日志(含来源 IP,绝不记密码)。前端 token 存 localStorage(接受 XSS 面换实现简单;**禁止 v-html/动态 script,新前端依赖需审计**);token 无服务端吊销,**轮换 JWT_SECRET = 应急全量登出**(Phase 7 写进 README/ROLLBACK)。CORS:显式来源白名单,Settings 层拒绝 `*`,不开 allow_credentials(全站无 Cookie)。
+5. **鉴权**:单管理员账号;`ADMIN_PASSWORD`、`JWT_SECRET` 只走环境变量,绝不进仓库;登录用 `secrets.compare_digest` 恒时比较;PyJWT HS256,12h 过期,claims `sub/iss/aud/iat/exp` 校验时全部必需(无 exp 的永久 token 直接拒绝),iss/aud 固定用途,为后续第二种 token(如成员签到令牌)预留区分。无注册、无多角色。登录失败记 warning 日志(含来源 IP,绝不记密码)。前端 token 存 localStorage(接受 XSS 面换实现简单;**禁止 v-html/动态 script,新前端依赖需审计**);token 无服务端吊销,**轮换 JWT_SECRET = 应急全量登出**(Phase 7 写进 README/ROLLBACK)。CORS:显式来源白名单,Settings 层拒绝 `*`,不开 allow_credentials(全站无 Cookie)。`/api/docs` 与 `/api/openapi.json` 生产保持公开(维护者决策 2026-11-18:简历展示点;管理端点全部有 JWT 守卫 + 登录限流兜底)。
 6. **同步 SQLAlchemy + `def` 端点**(uvicorn 线程池,生产多 worker):对本项目负载足够,避免 async ORM 会话泄漏类 bug;压测数字如实反映此选型。
 7. **CSV 导入**:逐行校验(学号缺失/重复/格式),跳过脏行导入其余,返回 per-row 错误报告 `{imported, skipped, errors:[{row, reason}]}`;上传限 2MB。
 8. **迁移**:schema 变更只走 Alembic;禁止手改任何环境的数据库。
