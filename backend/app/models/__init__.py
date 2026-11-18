@@ -1,0 +1,8 @@
+"""模型注册入口:alembic/env.py 导入本模块以感知全部表结构。
+
+每个 Phase 新增模型必须在此导入,否则 autogenerate 会把该表判为"多余"而生成 drop 迁移。
+"""
+
+from app.models.member import Member
+
+__all__ = ["Member"]

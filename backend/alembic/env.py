@@ -8,10 +8,9 @@ from sqlalchemy import engine_from_config, pool
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# 注册全部模型(autogenerate 依赖此导入;新增模型必须进 app/models/__init__.py)
+from app import models  # noqa: E402,F401
 from app.db.base import Base  # noqa: E402
-
-# 模型模块需在此导入,Alembic autogenerate 才能感知表结构(后续 Phase 逐个加入)
-# from app import models  # noqa: E402,F401
 
 
 class _MigrationSettings(BaseSettings):
@@ -33,6 +32,13 @@ if config.config_file_name is not None:
 config.set_main_option("sqlalchemy.url", _MigrationSettings().database_url)
 
 target_metadata = Base.metadata
+
+# 守卫:metadata 为空通常意味着模型导入被破坏,此时 autogenerate 会产出空迁移
+# 甚至 drop 全表的迁移 —— 直接拒绝运行(Phase 0 审阅挂账项)
+if not target_metadata.tables:
+    raise RuntimeError(
+        "Base.metadata 为空:app.models 可能未被正确导入,拒绝继续(防空/drop 全表迁移)"
+    )
 
 
 def run_migrations_offline() -> None:
