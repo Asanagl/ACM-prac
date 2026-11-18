@@ -124,6 +124,7 @@ async def _run(args: argparse.Namespace) -> None:
     ok = sum(1 for sc, _, _ in results if sc == 200)
     kinds = Counter(k for sc, k, _ in results if sc == 200)
     statuses = Counter(sc if sc is not None else "NETWORK_ERROR" for sc, _, _ in results)
+    net_errors = Counter(k for sc, k, _ in results if sc is None)  # 异常类型名,区分失败根因
     lats = sorted(lat for sc, _, lat in results if sc == 200)
 
     def pct(q: float) -> float:
@@ -139,6 +140,8 @@ async def _run(args: argparse.Namespace) -> None:
     print(f"成功率(200)  : {ok}/{total} = {ok / total * 100:.2f}%")
     print(f"  其中首签 ok={kinds.get('ok', 0)}  幂等 duplicate={kinds.get('duplicate', 0)}")
     print(f"状态码分布   : {dict(statuses)}")
+    if net_errors:
+        print(f"网络错误类型 : {dict(net_errors)}")
     max_lat = lats[-1] if lats else float("nan")
     print(
         f"延迟(200)    : P50={pct(0.50):.1f}ms  P95={pct(0.95):.1f}ms  "

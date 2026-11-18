@@ -4,14 +4,13 @@
 短超时:Redis 故障时快速失败,由调用方 fail-open,不拖死请求线程。
 """
 
-from functools import lru_cache
-
 import redis
 
 from app.core.config import get_settings
+from app.core.singleton import singleton
 
 
-@lru_cache
+@singleton
 def get_redis() -> redis.Redis:
     return redis.Redis.from_url(
         get_settings().redis_url,
