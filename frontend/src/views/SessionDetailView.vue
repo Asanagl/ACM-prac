@@ -12,6 +12,7 @@ import {
   type SessionItem,
 } from '@/api/sessions'
 import AppLayout from '@/components/AppLayout.vue'
+import DrawPanel from '@/components/DrawPanel.vue'
 
 const route = useRoute()
 const sessionId = Number(route.params.id)
@@ -149,8 +150,10 @@ onMounted(fetchAll)
           </div>
         </div>
       </div>
-      <!-- Phase 4:抽签入口将加在此卡片内 -->
     </section>
+
+    <!-- 抽签:独立卡片,池 = 本场次已签到名单;签到总数变化时随 props 更新前置校验 -->
+    <DrawPanel v-if="sess" :session-id="sessionId" :checkin-total="total" />
 
     <div class="mt-6 flex items-center justify-between">
       <h2 class="font-semibold">签到名单({{ total }} 人)</h2>
