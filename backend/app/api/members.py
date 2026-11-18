@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, File, Query, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.core.deps import require_admin
-from app.db.session import get_db
+from app.db.session import get_db, releases_db_connection
 from app.schemas.member import ImportReport, MemberCreate, MemberOut, MemberPage
 from app.services import member_service
 from app.services.member_service import MAX_IMPORT_BYTES
@@ -16,6 +16,7 @@ router = APIRouter(
 
 
 @router.get("", response_model=MemberPage)
+@releases_db_connection
 def list_members(
     db: Session = Depends(get_db),
     # page 上限防巨值 OFFSET 触发 PG bigint 溢出 → 500(Phase 2 审阅 L1)
@@ -28,11 +29,13 @@ def list_members(
 
 
 @router.post("", response_model=MemberOut, status_code=status.HTTP_201_CREATED)
+@releases_db_connection
 def create_member(body: MemberCreate, db: Session = Depends(get_db)) -> MemberOut:
     return MemberOut.model_validate(member_service.create_member(db, body))
 
 
 @router.post("/import", response_model=ImportReport)
+@releases_db_connection
 def import_members(
     db: Session = Depends(get_db),
     file: UploadFile = File(...),
@@ -43,5 +46,6 @@ def import_members(
 
 
 @router.delete("/{member_id}", status_code=status.HTTP_204_NO_CONTENT)
+@releases_db_connection
 def delete_member(member_id: int, db: Session = Depends(get_db)) -> None:
     member_service.soft_delete_member(db, member_id)

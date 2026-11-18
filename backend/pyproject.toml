@@ -12,6 +12,7 @@ dependencies = [
     "pydantic-settings>=2.6",
     "pyjwt>=2.9",
     "python-multipart>=0.0.20",
+    "redis>=5.0",
 ]
 
 [project.optional-dependencies]

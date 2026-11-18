@@ -8,6 +8,14 @@ _TEST_DB = os.environ.get("ACM_TEST_DB", "acm_test")
 if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", _TEST_DB):
     raise RuntimeError(f"ACM_TEST_DB 非法(仅允许标识符字符):{_TEST_DB!r}")
 os.environ["DATABASE_URL"] = f"postgresql+psycopg://acm:acm_dev_only@127.0.0.1:5433/{_TEST_DB}"
+# 独立 Redis db:限流窗口/签到码缓存互不污染 dev 数据;并行会话可用 ACM_TEST_REDIS_DB 错开
+_TEST_REDIS_DB = os.environ.get("ACM_TEST_REDIS_DB", "15")
+if not _TEST_REDIS_DB.isdigit():
+    raise RuntimeError(f"ACM_TEST_REDIS_DB 非法(须为数字):{_TEST_REDIS_DB!r}")
+os.environ["REDIS_URL"] = f"redis://127.0.0.1:6379/{_TEST_REDIS_DB}"
+# 常规用例默认放宽限流(同 IP 的密集测试会互相干扰);限流专项用例用 monkeypatch 单独收紧
+os.environ["CHECKIN_RATE_LIMIT"] = "1000"
+os.environ["LOGIN_RATE_LIMIT"] = "1000"
 os.environ.setdefault("JWT_SECRET", "test-jwt-secret-0123456789abcdef")
 os.environ.setdefault("ADMIN_PASSWORD", "test-admin-password")
 
@@ -17,6 +25,7 @@ from alembic.config import Config  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import create_engine, text  # noqa: E402
 
+from app.core.redis import get_redis  # noqa: E402
 from app.db.base import Base  # noqa: E402
 from app.db.session import get_engine  # noqa: E402
 from app.main import create_app  # noqa: E402
@@ -43,6 +52,13 @@ def _prepare_test_database():
 
     cfg = Config("alembic.ini")  # 需在 backend/ 目录下运行(make test 已保证)
     command.upgrade(cfg, "head")
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _clean_redis():
+    """每个用例开始前清空测试 Redis db(限流窗口/签到码缓存),保证用例隔离。"""
+    get_redis().flushdb()
     yield
 
 
