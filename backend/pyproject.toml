@@ -39,8 +39,10 @@ extend-exclude = ["alembic/versions"] # 机器生成的迁移脚本,不做风格
 select = ["E", "F", "W", "I", "UP", "B", "S"]
 
 [tool.ruff.lint.per-file-ignores]
-# 测试允许 assert、假凭据常量与假密钥参数(S105/S106);conftest 需在导入 app 前设置环境变量
-"tests/*" = ["S101", "E402", "S105", "S106"]
+# 测试允许 assert、假凭据常量与假密钥参数(S105/S106);conftest 需在导入 app 前设置环境变量。
+# S311:统计检验故意用固定种子的伪随机序列造测试输入 —— 要的正是『可重复』而非『不可预测』,
+# 被测的 seed 生成(draw_algo.new_seed)仍走 secrets,不受此豁免影响。
+"tests/*" = ["S101", "E402", "S105", "S106", "S311"]
 
 [tool.ruff.lint.flake8-bugbear]
 # FastAPI 惯用法:依赖注入必须写在参数默认值里(官方文档写法),对 B008 豁免这些调用

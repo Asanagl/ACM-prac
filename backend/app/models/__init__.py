@@ -4,7 +4,8 @@
 """
 
 from app.models.checkin import Checkin
+from app.models.draw import Draw, DrawResult
 from app.models.member import Member
 from app.models.session import Session
 
-__all__ = ["Checkin", "Member", "Session"]
+__all__ = ["Checkin", "Draw", "DrawResult", "Member", "Session"]

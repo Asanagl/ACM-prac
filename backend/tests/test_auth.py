@@ -43,6 +43,9 @@ SENTINELS: tuple[tuple[str, str], ...] = (
     ("POST", "/api/sessions/{session_id}/code:regenerate"),
     ("DELETE", "/api/sessions/{session_id}"),
     ("GET", "/api/sessions/{session_id}/checkins"),
+    ("POST", "/api/sessions/{session_id}/draws"),
+    ("GET", "/api/sessions/{session_id}/draws"),
+    ("GET", "/api/draws/{draw_id}"),
 )
 
 
