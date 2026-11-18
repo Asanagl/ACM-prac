@@ -10,6 +10,7 @@ dependencies = [
     "psycopg[binary]>=3.2.3",
     "alembic>=1.14",
     "pydantic-settings>=2.6",
+    "pyjwt>=2.9",
 ]
 
 [project.optional-dependencies]
@@ -35,7 +36,18 @@ target-version = "py312"
 select = ["E", "F", "W", "I", "UP", "B", "S"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101", "E402"] # 测试允许 assert;conftest 需在导入 app 前设置环境变量
+# 测试允许 assert 与假凭据常量;conftest 需在导入 app 前设置环境变量
+"tests/*" = ["S101", "E402", "S105"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI 惯用法:依赖注入必须写在参数默认值里(官方文档写法),对 B008 豁免这些调用
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.Query",
+    "fastapi.Path",
+    "fastapi.Body",
+    "fastapi.Header",
+]
 
 [tool.ruff.lint.isort]
 # backend/alembic/ 目录会让 ruff 误判 alembic 为第一方包,显式声明为第三方
