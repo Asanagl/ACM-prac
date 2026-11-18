@@ -30,7 +30,13 @@ PUBLIC_PREFIXES = ("/api/public/",)
 HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 
 # 哨兵:矩阵必须覆盖的已知管理端点(每 Phase 新增管理路由时在此追加)
-SENTINELS: tuple[tuple[str, str], ...] = (("GET", "/api/auth/me"),)
+SENTINELS: tuple[tuple[str, str], ...] = (
+    ("GET", "/api/auth/me"),
+    ("GET", "/api/members"),
+    ("POST", "/api/members"),
+    ("POST", "/api/members/import"),
+    ("DELETE", "/api/members/{member_id}"),
+)
 
 
 def _login(client: TestClient, password: str = PASSWORD):
