@@ -29,7 +29,7 @@ def hit_rate_limit(key: str, limit: int, window_seconds: int) -> bool:
         pipe.zadd(key, {member: now})
         pipe.expire(key, window_seconds + 1)
         count = pipe.execute()[1]
-    except Exception:
-        logger.warning("限流器不可用(Redis 故障),fail-open 放行 key=%s", key, exc_info=True)
+    except Exception as exc:
+        logger.warning("限流器不可用(Redis 故障),fail-open 放行 key=%r err=%r", key, exc)
         return False
     return int(count) >= limit

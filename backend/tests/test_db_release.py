@@ -41,3 +41,34 @@ def test_every_db_endpoint_releases_connection(app: FastAPI) -> None:
     assert not offenders, "以下端点缺少 @releases_db_connection(并发下可能连接池死锁):" + str(
         offenders
     )
+
+
+def test_releases_db_decorator_fails_fast_when_param_renamed() -> None:
+    """装饰器在『装饰时』就检查签名:db 参数改名会让 kwargs.get('db') 静默取空、修复悄悄失效。"""
+    import pytest
+
+    from app.db.session import releases_db_connection
+
+    with pytest.raises(TypeError, match="db"):
+
+        @releases_db_connection
+        def endpoint(session):  # 参数名不是 db
+            return None
+
+
+def test_every_endpoint_depending_on_get_db_is_decorated(app: FastAPI) -> None:
+    """依赖链(含子依赖)里出现 get_db 的路由,都必须带标记 —— 覆盖『改名』与『经子依赖拿会话』。"""
+    from app.db.session import get_db
+
+    def uses_get_db(dependant) -> bool:
+        return any(d.call is get_db or uses_get_db(d) for d in dependant.dependencies)
+
+    checked, offenders = 0, []
+    for route in _iter_api_routes(app.routes):
+        if not uses_get_db(route.dependant):
+            continue
+        checked += 1
+        if not getattr(route.endpoint, "__releases_db__", False):
+            offenders.append(f"{sorted(route.methods)} {route.path}")
+    assert checked >= 10, f"遍历器可能失效:只发现 {checked} 个依赖 get_db 的端点"
+    assert not offenders, f"依赖 get_db 却未套 @releases_db_connection:{offenders}"

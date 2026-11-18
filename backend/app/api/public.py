@@ -5,22 +5,47 @@
 - 只回显最小必要信息(场次 title/status;签到回执)
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from sqlalchemy.orm import Session as OrmSession
 
 from app.core.config import Settings, get_settings
 from app.core.deps import request_client_ip
 from app.db.session import get_db, releases_db_connection
-from app.schemas.checkin import CheckinRequest, CheckinResponse, PublicSessionOut
+from app.schemas.checkin import (
+    PUBLIC_CODE_PATTERN,
+    CheckinRequest,
+    CheckinResponse,
+    PublicSessionOut,
+)
 from app.services import checkin_service, session_service
 from app.services.ratelimit import hit_rate_limit
 
 router = APIRouter(prefix="/api/public", tags=["public"])
 
+TOO_MANY = "操作过于频繁,请稍后再试"
+
+
+def _enforce_ip_window(request: Request, settings: Settings) -> None:
+    """按 IP 的全局窗口,先于任何业务逻辑与 DB 访问(公开端点共用)。"""
+    if hit_rate_limit(
+        f"acm:rl:public-ip:{request_client_ip(request)}",
+        settings.public_ip_rate_limit,
+        settings.rate_limit_window_seconds,
+    ):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=TOO_MANY)
+
 
 @router.get("/sessions/{code}", response_model=PublicSessionOut)
 @releases_db_connection
-def get_public_session(code: str, db: OrmSession = Depends(get_db)) -> PublicSessionOut:
+def get_public_session(
+    code: Annotated[str, Path(pattern=PUBLIC_CODE_PATTERN)],
+    request: Request,
+    db: OrmSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> PublicSessionOut:
+    _enforce_ip_window(request, settings)
     sess = session_service.resolve_public_session(db, code)
     if sess is None:
         raise HTTPException(
@@ -37,15 +62,14 @@ def public_checkin(
     db: OrmSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> CheckinResponse:
-    student_no = body.student_no.strip()
+    _enforce_ip_window(request, settings)
+    student_no = body.student_no  # schema 层已 strip + 禁控制字符
     if hit_rate_limit(
         f"acm:rl:checkin:{request_client_ip(request)}:{student_no}",
         settings.checkin_rate_limit,
         settings.rate_limit_window_seconds,
     ):
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="操作过于频繁,请稍后再试"
-        )
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=TOO_MANY)
     result = checkin_service.public_checkin(db, body.code, student_no)
     return CheckinResponse(
         status=result.status,

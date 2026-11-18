@@ -1,4 +1,5 @@
 import functools
+import inspect
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -48,6 +49,13 @@ def releases_db_connection[F: Callable[..., Any]](fn: F) -> F:
     tests/test_db_release.py 会遍历全部路由强制检查。端点返回前须已把 ORM 对象转成
     响应模型(会话 expire_on_commit=False,已加载的列在 detached 后仍可读)。
     """
+
+    # 装饰时检查:参数若被改名,下面的 kwargs.get("db") 会静默取空 → 连接不会提前归还,
+    # 死锁修复悄悄失效(Phase 3 审阅实证)。宁可在导入期就炸,也不要运行期无声退化。
+    if "db" not in inspect.signature(fn).parameters:
+        raise TypeError(
+            f"@releases_db_connection 要求被装饰函数有名为 'db' 的参数:{fn.__qualname__}"
+        )
 
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:

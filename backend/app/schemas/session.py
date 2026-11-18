@@ -1,16 +1,19 @@
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, StringConstraints
+
+# 先 strip 再校验长度:纯空白标题不再得到 201 + 空标题
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
 
 
 class SessionCreate(BaseModel):
-    title: str = Field(min_length=1, max_length=128)
+    title: Title
     scheduled_at: datetime | None = None
 
 
 class SessionPatch(BaseModel):
-    title: str | None = Field(default=None, min_length=1, max_length=128)
+    title: Title | None = None
     status: Literal["open", "closed"] | None = None
 
 

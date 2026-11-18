@@ -48,8 +48,8 @@ def _cache_key(code: str) -> str:
 def invalidate_code_cache(code: str) -> None:
     try:
         get_redis().delete(_cache_key(code))
-    except Exception:
-        logger.warning("签到码缓存失效失败(等待 TTL 自然过期)code=%s", code, exc_info=True)
+    except Exception as exc:
+        logger.warning("签到码缓存失效失败(等待 TTL 自然过期)code=%r err=%r", code, exc)
 
 
 def resolve_public_session(db: OrmSession, code: str) -> ResolvedSession | None:
@@ -60,8 +60,8 @@ def resolve_public_session(db: OrmSession, code: str) -> ResolvedSession | None:
         if cached:
             data = json.loads(cached)
             return ResolvedSession(id=data["id"], title=data["title"], status=data["status"])
-    except Exception:
-        logger.warning("签到码缓存读取失败,回源 DB code=%s", code, exc_info=True)
+    except Exception as exc:
+        logger.warning("签到码缓存读取失败,回源 DB code=%r err=%r", code, exc)
 
     sess = db.execute(select(SessionModel).where(SessionModel.code == code)).scalar_one_or_none()
     if sess is None:
@@ -69,8 +69,8 @@ def resolve_public_session(db: OrmSession, code: str) -> ResolvedSession | None:
     try:
         payload = json.dumps({"id": sess.id, "title": sess.title, "status": sess.status})
         get_redis().set(_cache_key(code), payload, ex=CACHE_TTL_SECONDS)
-    except Exception:
-        logger.warning("签到码缓存写入失败(忽略)code=%s", code, exc_info=True)
+    except Exception as exc:
+        logger.warning("签到码缓存写入失败(忽略)code=%r err=%r", code, exc)
     return ResolvedSession(id=sess.id, title=sess.title, status=sess.status)
 
 

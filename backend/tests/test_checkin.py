@@ -13,6 +13,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -295,3 +296,90 @@ def test_no_pool_deadlock_on_admin_read_path(tiny_pool_server: str, auth: dict) 
     assert results == [200] * 80, (
         f"出现非 200(死锁/超时症状):{[r for r in results if r != 200][:5]}"
     )
+
+
+# ---------- Phase 3 审阅修复的回归测试 ----------
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["ab\x00cd", "ab\u0000cd1234", "ſſſſſſſſ", "ＡＢＣＤ２３４５", "AB CD", "ab\ncd12", "<script>"],
+)
+def test_public_endpoints_reject_malformed_code_without_500(client: TestClient, bad: str) -> None:
+    """NUL/控制字符/非 ASCII/空白的签到码:一律 4xx(绝不能 500),且不泄漏任何信息。"""
+    r1 = client.post("/api/public/checkins", json={"code": bad, "student_no": "2023010101"})
+    assert r1.status_code in (404, 422), f"POST code={bad!r} → {r1.status_code}"
+    # 真实攻击者发的是百分号编码(%00、%0A);原始控制字符会被 httpx 客户端在发出前就拒掉,
+    # 请求到不了服务端,测不到任何东西
+    r2 = client.get(f"/api/public/sessions/{quote(bad, safe='')}")
+    assert r2.status_code in (404, 422), f"GET code={bad!r} → {r2.status_code}"
+
+
+@pytest.mark.parametrize("bad", ["20230\x0001", "2023\n0101", "\x00", "2023\x1b0101"])
+def test_checkin_rejects_control_chars_in_student_no(
+    client: TestClient, member_and_session: tuple, bad: str
+) -> None:
+    _student, code, _sid = member_and_session
+    r = client.post("/api/public/checkins", json={"code": code, "student_no": bad})
+    assert r.status_code in (404, 422), f"student_no={bad!r} → {r.status_code}"
+
+
+def test_checkin_code_is_case_insensitive_but_ascii_only(
+    client: TestClient, member_and_session: tuple
+) -> None:
+    """合法码允许小写(成员手输体验);修复不得误伤这一点。"""
+    student, code, _sid = member_and_session
+    r = client.post("/api/public/checkins", json={"code": code.lower(), "student_no": student})
+    assert r.status_code == 200
+
+
+def test_ip_level_rate_limit_catches_student_no_rotation(
+    client: TestClient, member_and_session: tuple, monkeypatch
+) -> None:
+    """限流键含学号时,轮换学号可绕过;需再有一道按 IP 的全局窗口兜底。"""
+    _student, code, _sid = member_and_session
+    monkeypatch.setattr(get_settings(), "public_ip_rate_limit", 5)
+    codes = [
+        client.post(
+            "/api/public/checkins", json={"code": code, "student_no": f"rot{i:04d}"}
+        ).status_code
+        for i in range(8)
+    ]
+    assert codes[:5] == [404] * 5  # 学号不存在 → 404,但已计入 IP 窗口
+    assert codes[5:] == [429] * 3, f"轮换学号未被 IP 窗口拦截:{codes}"
+
+
+def test_ip_level_rate_limit_covers_get_public_session(client: TestClient, monkeypatch) -> None:
+    """GET 公开端点此前完全无限流,可无限试码。"""
+    monkeypatch.setattr(get_settings(), "public_ip_rate_limit", 4)
+    codes = [client.get("/api/public/sessions/NOSUCHCD").status_code for _ in range(7)]
+    assert codes[:4] == [404] * 4
+    assert codes[4:] == [429] * 3, f"GET 公开端点未限流:{codes}"
+
+
+def test_sessions_blank_title_rejected(client: TestClient, auth: dict) -> None:
+    """纯空白标题:min_length 在 strip 之前校验,曾得到 201 + 空标题。"""
+    r = client.post("/api/sessions", headers=auth, json={"title": "   "})
+    assert r.status_code == 422
+
+
+def test_unicode_case_folding_does_not_alias_valid_code(
+    client: TestClient, auth: dict, member_and_session: tuple
+) -> None:
+    """str.upper() 会把 'ſ'(U+017F)折叠成 'S':把合法码里的 S 换成 ſ 不应仍然有效。
+
+    码熵不受影响,但「看起来不同的输入被当成同一个码」不是预期行为,
+    且会让限流键/缓存键与用户所见不一致。
+    """
+    student, _code, sid = member_and_session
+    # 造一个确定含 'S' 的码:换码直到含 S(码空间含 S,几次内必中)
+    for _ in range(200):
+        code = client.post(f"/api/sessions/{sid}/code:regenerate", headers=auth).json()["code"]
+        if "S" in code:
+            break
+    else:
+        pytest.skip("200 次换码未出现 S(概率极低)")
+    aliased = code.replace("S", "ſ", 1)
+    assert aliased != code
+    r = client.post("/api/public/checkins", json={"code": aliased, "student_no": student})
+    assert r.status_code in (404, 422), f"ſ 被折叠成 S 后仍命中合法码:{r.status_code}"

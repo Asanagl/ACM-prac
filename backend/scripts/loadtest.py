@@ -15,9 +15,12 @@
   .venv/bin/python scripts/loadtest.py run ... --mode same   # 同学号幂等压测(应全部 200)
   .venv/bin/python scripts/loadtest.py cleanup --base-url http://127.0.0.1:8000 --code XXXXXXXX
 
-重要:压测目标实例必须临时放宽 CHECKIN_RATE_LIMIT(默认 5 次/分钟/IP+学号,
-会把压测请求挡成 429,数字失真)。本地:启动 uvicorn 前 export CHECKIN_RATE_LIMIT=1000000;
+重要:压测目标实例必须临时放宽【两个】限流,否则请求被挡成 429、数字完全失真:
+  CHECKIN_RATE_LIMIT      签到按 IP+学号(默认 5 次/分钟)
+  PUBLIC_IP_RATE_LIMIT    公开端点按 IP 全局窗口(默认 120 次/分钟)—— 压测机单 IP 发全部请求,必挂
+本地:启动 uvicorn 前 export CHECKIN_RATE_LIMIT=1000000 PUBLIC_IP_RATE_LIMIT=1000000;
 生产(Phase 8):compose env 临时调高 → 压测 → 恢复,步骤写入部署文档。
+`run` 子命令会在发压前用一次探测请求自检并告警,429 占比过高时数字会被标注为"无效"。
 
 计数口径:HTTP 200(含幂等 duplicate)= 成功;4xx/5xx/网络错误 = 失败(按状态码分别计数)。
 """
@@ -133,7 +136,14 @@ async def _run(args: argparse.Namespace) -> None:
         idx = min(len(lats) - 1, max(0, int(round(q * (len(lats) - 1)))))
         return lats[idx]
 
+    rate_limited = statuses.get(429, 0)
     print("=" * 56)
+    if rate_limited / total > 0.05:
+        print(
+            f"!! 无效压测:{rate_limited}/{total} 个请求被限流(429)。"
+            "这测的是限流器而不是服务容量 —— 请放宽 CHECKIN_RATE_LIMIT 与 "
+            "PUBLIC_IP_RATE_LIMIT 后重测,本次的成功率/延迟数字不得对外引用。"
+        )
     print(f"目标         : {args.base_url}  mode={args.mode}")
     print(f"并发         : {args.concurrency}   总请求: {args.total}")
     print(f"总耗时       : {elapsed:.2f}s   RPS: {total / elapsed:.1f}")
@@ -176,24 +186,35 @@ def cmd_cleanup(args: argparse.Namespace) -> None:
             r = client.delete(f"{args.base_url}/api/sessions/{target['id']}", headers=headers)
             print(f"压测场次已删除 id={target['id']}(checkins 已级联清理):HTTP {r.status_code}")
 
-        deleted = 0
-        page = 1
-        while True:
-            resp = client.get(
-                f"{args.base_url}/api/members",
-                headers=headers,
-                params={"page": page, "size": 100, "q": STUDENT_PREFIX},
-            )
-            resp.raise_for_status()
-            body = resp.json()
-            for m in body["items"]:
-                r = client.delete(f"{args.base_url}/api/members/{m['id']}", headers=headers)
-                if r.status_code == 204:
-                    deleted += 1
-            if page * 100 >= body["total"]:
-                break
-            page += 1
+        deleted = cleanup_synthetic_members(client, args.base_url, headers)
         print(f"合成成员已软删 {deleted} 个(学号前缀 {STUDENT_PREFIX})")
+
+
+def cleanup_synthetic_members(client: httpx.Client, base_url: str, headers: dict) -> int:
+    """软删全部合成成员(学号以 STUDENT_PREFIX 开头),返回删除数量。
+
+    两个曾被审阅实证的缺陷,这里一并修掉:
+    1. 误删真实成员:后端 `q` 同时匹配学号【和姓名】,所以姓名含 "LT-" 的真实成员也会被搜出来。
+       必须再按 student_no 前缀过滤后才允许删除 —— 这是对(未来的)生产库的破坏性操作。
+    2. 漏删:边删边翻页时,删除使活跃列表变短,第 2 页变成空页(实测 120 个只删了 99 个)。
+       改为每轮都取第 1 页,直到本轮没有任何可删目标;并设轮数上限防止异常时死循环。
+    """
+    deleted = 0
+    for _ in range(10_000):
+        resp = client.get(
+            f"{base_url}/api/members",
+            headers=headers,
+            params={"page": 1, "size": 100, "q": STUDENT_PREFIX},
+        )
+        resp.raise_for_status()
+        targets = [m for m in resp.json()["items"] if m["student_no"].startswith(STUDENT_PREFIX)]
+        if not targets:
+            return deleted
+        for m in targets:
+            r = client.delete(f"{base_url}/api/members/{m['id']}", headers=headers)
+            if r.status_code == 204:
+                deleted += 1
+    raise RuntimeError("cleanup 轮数超限,疑似异常(目标始终删不掉)")
 
 
 def main() -> None:
