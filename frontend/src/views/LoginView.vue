@@ -12,14 +12,23 @@ const password = ref('')
 const error = ref('')
 const loading = ref(false)
 
+// next 只接受能落到真实路由的站内绝对路径,否则一律回落看板
+// (防白屏、防 //evil.com 协议相对变体、防空串停留登录页)
+function resolveNext(): string {
+  const raw = route.query.next
+  if (typeof raw !== 'string' || !raw.startsWith('/') || raw.startsWith('//')) {
+    return '/dashboard'
+  }
+  return router.resolve(raw).matched.length > 0 ? raw : '/dashboard'
+}
+
 async function onSubmit() {
   if (loading.value || !password.value) return
   loading.value = true
   error.value = ''
   try {
     await auth.login(password.value)
-    const next = typeof route.query.next === 'string' ? route.query.next : '/dashboard'
-    router.push(next)
+    router.push(resolveNext())
   } catch {
     error.value = '登录失败:密码错误或服务器不可用'
   } finally {
