@@ -36,8 +36,8 @@ target-version = "py312"
 select = ["E", "F", "W", "I", "UP", "B", "S"]
 
 [tool.ruff.lint.per-file-ignores]
-# 测试允许 assert 与假凭据常量;conftest 需在导入 app 前设置环境变量
-"tests/*" = ["S101", "E402", "S105"]
+# 测试允许 assert、假凭据常量与假密钥参数(S105/S106);conftest 需在导入 app 前设置环境变量
+"tests/*" = ["S101", "E402", "S105", "S106"]
 
 [tool.ruff.lint.flake8-bugbear]
 # FastAPI 惯用法:依赖注入必须写在参数默认值里(官方文档写法),对 B008 豁免这些调用

@@ -18,7 +18,8 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
-        allow_credentials=True,
+        # 全站无 Cookie(凭据只走 Authorization 头),不开 allow_credentials:
+        # 避免"通配来源 + 凭据"组合回显任意 Origin(Settings 层已另行拒绝 *)
         allow_methods=["*"],
         allow_headers=["*"],
     )

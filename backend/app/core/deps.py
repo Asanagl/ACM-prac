@@ -24,7 +24,7 @@ def require_admin(
 
     用法:路由加 `dependencies=[Depends(require_admin)]`,依赖先于 body 校验执行,
     未带 token 的请求即便 body 非法也先收到 401(越权矩阵测试依赖此行为)。
-    返回 sub 供审计。
+    返回值为审计预留(暂未接入审计日志;登录失败已在 auth 路由记 warning)。
     """
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(**_UNAUTHORIZED)

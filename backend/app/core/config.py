@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -23,6 +23,14 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @model_validator(mode="after")
+    def _reject_wildcard_cors(self) -> "Settings":
+        # 通配来源在带凭据模式下会被 Starlette 回显任意 Origin;配置层直接拒绝,
+        # 防止部署时图省事写 CORS_ORIGINS=* 静默打开跨域读
+        if "*" in self.cors_origin_list:
+            raise ValueError("CORS_ORIGINS 不允许包含 *(必须显式来源白名单)")
+        return self
 
 
 @lru_cache
