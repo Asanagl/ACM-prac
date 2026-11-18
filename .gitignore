@@ -21,3 +21,6 @@ dist/
 # misc
 .DS_Store
 *.log
+
+# Claude Code 个人配置(权限白名单等,仅本机,不进仓库)
+.claude/settings.local.json
