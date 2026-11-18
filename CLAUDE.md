@@ -62,19 +62,24 @@ make revision m="说明"  # alembic 自动生成迁移
 4. **抽签公平可复查**:`seed = secrets.token_hex(16)`,`random.Random(seed).sample(pool, n)`;pool 为该场次当前签到池(按学号排序),`pool_snapshot` + `seed` 入库 → 第三方可离线复现结果。空池 409,n<1 或 n>池 422。每场可多次抽签,同一人可被多轮抽中(MVP 语义)。
 5. **鉴权**:单管理员账号;`ADMIN_PASSWORD`、`JWT_SECRET` 只走环境变量,绝不进仓库;登录用 `secrets.compare_digest` 恒时比较;PyJWT HS256,12h 过期,claims `sub/iss/aud/iat/exp` 校验时全部必需(无 exp 的永久 token 直接拒绝),iss/aud 固定用途,为后续第二种 token(如成员签到令牌)预留区分。无注册、无多角色。登录失败记 warning 日志(含来源 IP,绝不记密码)。前端 token 存 localStorage(接受 XSS 面换实现简单;**禁止 v-html/动态 script,新前端依赖需审计**);token 无服务端吊销,**轮换 JWT_SECRET = 应急全量登出**(Phase 7 写进 README/ROLLBACK)。CORS:显式来源白名单,Settings 层拒绝 `*`,不开 allow_credentials(全站无 Cookie)。`/api/docs` 与 `/api/openapi.json` 生产保持公开(维护者决策 2026-11-18:简历展示点;管理端点全部有 JWT 守卫 + 登录限流兜底)。
 6. **同步 SQLAlchemy + `def` 端点**(uvicorn 线程池,生产多 worker):对本项目负载足够,避免 async ORM 会话泄漏类 bug;压测数字如实反映此选型。
-7. **CSV 导入**:逐行校验(学号缺失/重复/格式),跳过脏行导入其余,返回 per-row 错误报告 `{imported, skipped, errors:[{row, reason}]}`;上传限 2MB。
+7. **CSV 导入**:逐行校验(学号缺失/格式等);**已存在学号 = 同一人(学号为自然键):姓名/班级以新表为准更新,软删的复活,per-row 报告记为 `updated` 而非错误**(维护者决策 2026-11-18);脏行跳过、其余入库,返回 `{imported, updated, skipped, errors:[{row, reason}]}`;上传限 2MB。
 8. **迁移**:schema 变更只走 Alembic;禁止手改任何环境的数据库。
-9. **成员软删**(`is_active=false`);checkins / draw_results 冗余学号+姓名快照 → 成员删除后历史与排行不丢。
+9. **学号 = 成员全局唯一身份标识(自然键,维护者规定)**:`members.student_no` 数据库级 UNIQUE;签到、抽签、排行、CSV 导入一律以学号为身份锚点,`member.id` 仅为代理键。**成员软删**(`is_active=false`);checkins / draw_results 冗余学号+姓名快照 → 成员删除后历史与排行不丢。
 10. **防枚举**:公开端点(签到码查询、签到)对无效码/无效学号返回统一 404 话术,不区分哪种无效;错误响应统一 `{"detail": "..."}`。
 
 ## 编码约定与工作流(维护者的工程底线,必须遵守)
 
 - 后端 ruff(format + check),前端 ESLint + Prettier;提交前跑 `make lint`。
-- **Conventional commits**(feat/fix/test/chore/docs/deploy,中文描述可);提交信息结尾加 `Co-Authored-By: Claude Code <noreply@anthropic.com>`;**未经维护者同意不 push**。
-- 每阶段 = 最小 diff + 测试 + 阶段报告(改了什么/为什么/怎么验证/风险)+ **独立 agent 交叉审阅**(重点:越权、注入、并发重复签到、抽签公平性)→ 维护者确认后才进下一阶段。
-- 每阶段结束跑全量回归 `make test`,全绿才交付。
+- **Git 可追溯流程(维护者规定 2026-11-18)**:所有功能增加 / bug 修复一律 **issue → 分支 → PR → 审阅批准 → 合并**:
+  1. 先开 issue(做什么 / 为什么 / 验收标准),一个功能或缺陷一个 issue
+  2. 从 main 切分支:`feat/<issue号>-<slug>` / `fix/<issue号>-<slug>`
+  3. **Conventional commits**(feat/fix/test/chore/docs/deploy,中文描述可),提交信息引用 issue(如 `refs #12`),结尾加 `Co-Authored-By: Claude Code <noreply@anthropic.com>`
+  4. 提交前逐行自查 `git diff`(最小变更原则)
+  5. 提 PR(描述含 `Closes #<issue>` + 阶段报告摘要:改了什么/为什么/怎么验证/风险);**独立 agent 交叉审阅针对 PR diff 进行**(重点:越权、注入、并发重复签到、抽签公平性)
+  6. **合并须经维护者批准,合并方式 `--no-ff`**(保留细粒度提交,合并节点关联 issue/PR);push 分支与创建 PR 属本流程既定动作,其余 push 仍需单独同意
+  - 例外:纯文档/配置类小改(chore/docs)可直提 main;Phase 0/1 在本规则确立前直提 main,不追溯
+- 每阶段 = 一个(或一组)issue + PR;每阶段结束跑全量回归 `make test`,全绿才提请合并 → 维护者确认后才进下一阶段。
 - API 契约以 FastAPI 自动生成的 `/api/docs`(OpenAPI)为活文档;README 的 API 摘要与架构章节在 Phase 6/8 统一补全(避免每阶段重复打磨),阶段报告中列出新增/变更端点即可。
-- 提交前逐行自查 `git diff`。
 
 ## 服务器红线(绝对遵守)
 
