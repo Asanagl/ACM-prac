@@ -42,5 +42,7 @@ export function deleteMember(id: number) {
 export function importMembersCsv(file: File) {
   const form = new FormData()
   form.append('file', file)
-  return http.post<ImportReport>('/members/import', form)
+  // 大名册导入可能远慢于常规请求(后端逐行查重):单独放宽到 120s,
+  // 防止 UI 10s 超时误报失败而后端仍在执行并提交(Phase 2 审阅 L3)
+  return http.post<ImportReport>('/members/import', form, { timeout: 120_000 })
 }

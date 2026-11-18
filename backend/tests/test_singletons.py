@@ -7,6 +7,7 @@
 (实测:4 workers 理论上限 60 连接,压测期间峰值 93,触发 "too many clients" 500)。
 """
 
+import os
 import subprocess
 import sys
 import textwrap
@@ -20,9 +21,9 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 _PROBE = textwrap.dedent(
     """
     import os, threading
+    # DATABASE_URL / REDIS_URL 由父进程(conftest)传入,与当前 pytest 会话使用同一套隔离资源,
+    # 不在此硬编码库名:否则并行会话会互相踩到共享的 acm_test
     os.environ.update(
-        DATABASE_URL="postgresql+psycopg://acm:acm_dev_only@127.0.0.1:5433/acm_test",
-        REDIS_URL="redis://127.0.0.1:6379/15",
         JWT_SECRET="probe-jwt-secret-0123456789abcdef", ADMIN_PASSWORD="probe-admin-password",
     )
     from {module} import {name} as fn
@@ -57,7 +58,12 @@ def test_singleton_created_exactly_once_under_cold_start_race(module: str, name:
         text=True,
         timeout=60,
         check=False,
-        env={"PYTHONPATH": str(BACKEND_DIR), "PATH": "/usr/bin:/bin"},
+        env={
+            "PYTHONPATH": str(BACKEND_DIR),
+            "PATH": "/usr/bin:/bin",
+            "DATABASE_URL": os.environ["DATABASE_URL"],
+            "REDIS_URL": os.environ["REDIS_URL"],
+        },
     )
     assert out.returncode == 0, out.stderr[-800:]
     distinct = int(out.stdout.strip().splitlines()[-1])

@@ -175,7 +175,7 @@ def _free_port() -> int:
 
 @contextlib.contextmanager
 def _run_uvicorn(extra_env: dict[str, str] | None = None):
-    """真实 uvicorn 子进程(继承测试 env:测试库 / redis db15 / 放宽的限流),可叠加环境覆盖。"""
+    """真实 uvicorn 子进程(继承当前会话的测试库/Redis db/放宽的限流),可叠加环境覆盖。"""
     port = _free_port()
     backend_dir = Path(__file__).resolve().parents[1]
     env = os.environ.copy()

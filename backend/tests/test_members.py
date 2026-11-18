@@ -6,6 +6,8 @@
 
 import csv
 import io
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -14,6 +16,7 @@ from sqlalchemy import func, select
 
 from app.db.session import get_session_factory
 from app.models.member import Member
+from app.services.member_service import MAX_IMPORT_ROWS
 
 PASSWORD = "test-admin-password"  # 与 conftest.py 保持一致
 
@@ -193,22 +196,77 @@ def test_import_too_large_413(client: TestClient, auth: dict) -> None:
 
 
 def test_concurrent_create_same_student_no(client: TestClient, auth: dict) -> None:
-    """16 线程同学号并发创建 → 恰 1 个 201、其余 409、DB 恰 1 行。"""
+    """16 线程同学号并发创建(Barrier 保证同时触发,审阅建议强化:排除碰巧串行化通过)。
+
+    → 恰 1 个 201、其余 409、DB 恰 1 行。
+    """
+    n = 16
+    barrier = threading.Barrier(n)
 
     def attempt(_: int) -> int:
+        barrier.wait(timeout=10)  # 全部就位后同时发起
         return client.post(
             "/api/members",
             headers=auth,
             json={"student_no": "2023999999", "name": "并发", "class_name": None},
         ).status_code
 
-    with ThreadPoolExecutor(max_workers=16) as pool:
-        codes = list(pool.map(attempt, range(16)))
+    with ThreadPoolExecutor(max_workers=n) as pool:
+        codes = list(pool.map(attempt, range(n)))
 
     assert codes.count(201) == 1, f"并发下应恰好 1 个成功,实际:{codes}"
-    assert codes.count(409) == 15
+    assert codes.count(409) == n - 1
     with get_session_factory()() as db:
         count = db.execute(
             select(func.count()).select_from(Member).where(Member.student_no == "2023999999")
         ).scalar_one()
+    assert count == 1
+
+
+# ---------- Phase 2 审阅修复的回归测试 ----------
+
+
+def test_list_members_page_cap_422(client: TestClient, auth: dict) -> None:
+    """L1:巨值 page 被参数上限拦截(422),不再穿透到 OFFSET bigint 溢出 → 500。"""
+    resp = client.get("/api/members", headers=auth, params={"page": 10**19})
+    assert resp.status_code == 422
+
+
+def test_import_row_limit_400(client: TestClient, auth: dict) -> None:
+    """L3:字节数未超 2MB 但行数超上限 → 400(N+1 导入成本必须有界)。"""
+    over = MAX_IMPORT_ROWS + 1
+    data = _csv_bytes([[f"S{i:08d}", f"成员{i}", "x"] for i in range(over)])
+    assert len(data) < 2 * 1024 * 1024  # 前提:未触发字节上限,命中的是行数上限
+    resp = _import(client, auth, data)
+    assert resp.status_code == 400
+    assert "行数超过上限" in resp.json()["detail"]
+
+
+def test_import_mid_loop_conflict_409_not_500(client: TestClient, auth: dict) -> None:
+    """M1 回归:并发事务在导入中途提交同一学号 → autoflush 冲突被捕获,返回 409 而非 500。
+
+    机制:blocker 线程先 flush 未提交的冲突行并持有行锁;导入文件第 3 行的 SELECT
+    触发对第 2 行 pending INSERT 的 autoflush → 阻塞在 blocker 的行锁上;blocker
+    提交后唯一键冲突在循环中途(而非末尾 commit 处)爆出 —— 即审阅复现的 M1 场景。
+    """
+    ready = threading.Event()
+
+    def blocker() -> None:
+        with get_session_factory()() as s2:
+            s2.add(Member(student_no="RACE000001", name="并发提交者"))
+            s2.flush()  # 持有行锁,未提交
+            ready.set()
+            time.sleep(1.5)  # 等导入事务进入中途阻塞
+            s2.commit()  # 提交 → 导入事务的 INSERT 撞唯一键
+
+    t = threading.Thread(target=blocker, daemon=True)
+    t.start()
+    assert ready.wait(timeout=5)
+    data = _csv_bytes([["A0000001", "第一行"], ["RACE000001", "第二行"], ["A0000003", "第三行"]])
+    resp = _import(client, auth, data)
+    t.join(timeout=5)
+    assert resp.status_code == 409, f"M1:中途冲突应 409,实际 {resp.status_code}"
+    # 整文件事务回滚:第一行也不留半状态;库中仅 blocker 提交的 1 行
+    with get_session_factory()() as db:
+        count = db.execute(select(func.count()).select_from(Member)).scalar_one()
     assert count == 1

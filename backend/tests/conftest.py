@@ -1,8 +1,18 @@
 import os
+import re
 
-# 测试配置必须在导入 app 之前生效;测试固定使用独立测试库/独立 Redis db,永不触碰 dev 数据
-os.environ["DATABASE_URL"] = "postgresql+psycopg://acm:acm_dev_only@127.0.0.1:5433/acm_test"
-os.environ["REDIS_URL"] = "redis://127.0.0.1:6379/15"
+# 测试配置必须在导入 app 之前生效。
+# 独立测试库,永不触碰 dev 库;库名可用 ACM_TEST_DB 覆盖(Phase 2 审阅 L4a):
+# 并行 pytest 会话(如审阅探针与开发迭代同跑)请使用不同库名,避免互清数据。
+_TEST_DB = os.environ.get("ACM_TEST_DB", "acm_test")
+if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", _TEST_DB):
+    raise RuntimeError(f"ACM_TEST_DB 非法(仅允许标识符字符):{_TEST_DB!r}")
+os.environ["DATABASE_URL"] = f"postgresql+psycopg://acm:acm_dev_only@127.0.0.1:5433/{_TEST_DB}"
+# 独立 Redis db:限流窗口/签到码缓存互不污染 dev 数据;并行会话可用 ACM_TEST_REDIS_DB 错开
+_TEST_REDIS_DB = os.environ.get("ACM_TEST_REDIS_DB", "15")
+if not _TEST_REDIS_DB.isdigit():
+    raise RuntimeError(f"ACM_TEST_REDIS_DB 非法(须为数字):{_TEST_REDIS_DB!r}")
+os.environ["REDIS_URL"] = f"redis://127.0.0.1:6379/{_TEST_REDIS_DB}"
 # 常规用例默认放宽限流(同 IP 的密集测试会互相干扰);限流专项用例用 monkeypatch 单独收紧
 os.environ["CHECKIN_RATE_LIMIT"] = "1000"
 os.environ["LOGIN_RATE_LIMIT"] = "1000"
@@ -25,14 +35,19 @@ TEST_DB_URL = os.environ["DATABASE_URL"]
 
 @pytest.fixture(scope="session", autouse=True)
 def _prepare_test_database():
-    """幂等创建 acm_test 测试库,并用 Alembic 建 schema(顺带验证迁移链可用)。"""
+    """每个 pytest 会话重建测试库(DROP WITH (FORCE) + CREATE),再用 Alembic 建 schema。
+
+    一次性语义(Phase 2 审阅 L4b/L4c):跨分支切换后库被 stamp「未来」迁移版本、
+    或上次会话崩溃残留脏数据,都随重建解决;迁移链仍经 alembic upgrade head
+    真实执行,保留对迁移可用性的验证。
+    """
     server_engine = create_engine(
         TEST_DB_URL.rsplit("/", 1)[0] + "/postgres", isolation_level="AUTOCOMMIT"
     )
     with server_engine.connect() as conn:
-        exists = conn.execute(text("SELECT 1 FROM pg_database WHERE datname = 'acm_test'")).scalar()
-        if not exists:
-            conn.execute(text("CREATE DATABASE acm_test"))
+        # _TEST_DB 已在模块顶部校验为合法标识符;FORCE 仅作用于本测试库自身
+        conn.execute(text(f'DROP DATABASE IF EXISTS "{_TEST_DB}" WITH (FORCE)'))
+        conn.execute(text(f'CREATE DATABASE "{_TEST_DB}"'))
     server_engine.dispose()
 
     cfg = Config("alembic.ini")  # 需在 backend/ 目录下运行(make test 已保证)
