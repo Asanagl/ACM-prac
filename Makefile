@@ -4,7 +4,13 @@
 COMPOSE := docker compose -f docker-compose.dev.yml
 
 .PHONY: dev-up dev-down backend-install backend frontend-install frontend \
-        test lint format migrate revision loadtest
+        test lint format migrate revision loadtest loadtest-prepare loadtest-cleanup
+
+# 压测参数(可按需覆盖:make loadtest CODE=XXXX C=100 N=3000)
+URL ?= http://127.0.0.1:8000
+C   ?= 100
+N   ?= 3000
+M   ?= 120
 
 dev-up:
 	$(COMPOSE) up -d --wait
@@ -41,5 +47,11 @@ migrate:
 revision:
 	cd backend && .venv/bin/alembic revision --autogenerate -m "$(m)"
 
+loadtest-prepare:
+	cd backend && .venv/bin/python scripts/loadtest.py prepare --base-url $(URL) --members $(M)
+
 loadtest:
-	cd backend && .venv/bin/python scripts/loadtest.py --url $(URL) --concurrency $(C)
+	cd backend && .venv/bin/python scripts/loadtest.py run --base-url $(URL) --code $(CODE) --concurrency $(C) --total $(N) --members $(M)
+
+loadtest-cleanup:
+	cd backend && .venv/bin/python scripts/loadtest.py cleanup --base-url $(URL) --code $(CODE)

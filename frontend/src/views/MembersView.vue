@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { isAxiosError } from 'axios'
 import { computed, onMounted, reactive, ref } from 'vue'
 
+import { apiErrorDetail } from '@/api/errors'
 import {
   createMember,
   deleteMember,
@@ -31,21 +31,6 @@ const importReport = ref<ImportReport | null>(null)
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / size)))
 
-/** 提取后端 detail(字符串或 FastAPI 422 字段错误数组),兜底文案 */
-function detail(e: unknown, fallback: string): string {
-  if (isAxiosError(e)) {
-    const d = e.response?.data as { detail?: unknown } | undefined
-    if (typeof d?.detail === 'string') return d.detail
-    if (Array.isArray(d?.detail)) {
-      const msgs = d.detail
-        .map((x: { msg?: unknown }) => (typeof x?.msg === 'string' ? x.msg : ''))
-        .filter(Boolean)
-      if (msgs.length) return msgs.join(';')
-    }
-  }
-  return fallback
-}
-
 async function fetchList() {
   loading.value = true
   listError.value = ''
@@ -54,7 +39,7 @@ async function fetchList() {
     members.value = data.items
     total.value = data.total
   } catch (e) {
-    listError.value = detail(e, '加载成员列表失败')
+    listError.value = apiErrorDetail(e, '加载成员列表失败')
   } finally {
     loading.value = false
   }
@@ -91,7 +76,7 @@ async function onSubmitForm() {
     page.value = 1
     await fetchList()
   } catch (e) {
-    formError.value = detail(e, '添加失败')
+    formError.value = apiErrorDetail(e, '添加失败')
   } finally {
     formBusy.value = false
   }
@@ -103,7 +88,7 @@ async function onDelete(m: Member) {
     await deleteMember(m.id)
     await fetchList()
   } catch (e) {
-    listError.value = detail(e, '删除失败')
+    listError.value = apiErrorDetail(e, '删除失败')
   }
 }
 
@@ -121,7 +106,7 @@ async function onImportFile(ev: Event) {
     page.value = 1
     await fetchList()
   } catch (e) {
-    importError.value = detail(e, '导入失败')
+    importError.value = apiErrorDetail(e, '导入失败')
   } finally {
     importBusy.value = false
   }

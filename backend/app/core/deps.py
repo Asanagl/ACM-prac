@@ -1,6 +1,6 @@
 """FastAPI 公共依赖:管理端路由守卫。"""
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.config import Settings, get_settings
@@ -32,3 +32,12 @@ def require_admin(
     if payload is None:
         raise HTTPException(**_UNAUTHORIZED)
     return str(payload["sub"])
+
+
+def request_client_ip(request: Request) -> str:
+    """客户端 IP(限流键使用)。
+
+    生产在 nginx 反代后:uvicorn 需以 --proxy-headers 启动并配置
+    --forwarded-allow-ips 为反代地址,才能从 X-Forwarded-For 解析真实 IP(Phase 7 部署文档落实)。
+    """
+    return request.client.host if request.client else "unknown"
