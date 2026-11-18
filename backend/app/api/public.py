@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session as OrmSession
 
 from app.core.config import Settings, get_settings
 from app.core.deps import request_client_ip
-from app.db.session import get_db
+from app.db.session import get_db, releases_db_connection
 from app.schemas.checkin import CheckinRequest, CheckinResponse, PublicSessionOut
 from app.services import checkin_service, session_service
 from app.services.ratelimit import hit_rate_limit
@@ -19,6 +19,7 @@ router = APIRouter(prefix="/api/public", tags=["public"])
 
 
 @router.get("/sessions/{code}", response_model=PublicSessionOut)
+@releases_db_connection
 def get_public_session(code: str, db: OrmSession = Depends(get_db)) -> PublicSessionOut:
     sess = session_service.resolve_public_session(db, code)
     if sess is None:
@@ -29,6 +30,7 @@ def get_public_session(code: str, db: OrmSession = Depends(get_db)) -> PublicSes
 
 
 @router.post("/checkins", response_model=CheckinResponse)
+@releases_db_connection
 def public_checkin(
     body: CheckinRequest,
     request: Request,

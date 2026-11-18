@@ -3,7 +3,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session as OrmSession
 
 from app.core.deps import require_admin
-from app.db.session import get_db
+from app.db.session import get_db, releases_db_connection
 from app.models.checkin import Checkin
 from app.schemas.session import (
     CheckinPage,
@@ -35,6 +35,7 @@ def _to_out(sess, count: int) -> SessionOut:
 
 
 @router.get("", response_model=SessionPage)
+@releases_db_connection
 def list_sessions(
     db: OrmSession = Depends(get_db),
     # page 上限防巨值 OFFSET 触发 PG bigint 溢出 → 500(Phase 2 审阅 L1 同类,预防性修复)
@@ -46,17 +47,20 @@ def list_sessions(
 
 
 @router.post("", response_model=SessionOut, status_code=status.HTTP_201_CREATED)
+@releases_db_connection
 def create_session(body: SessionCreate, db: OrmSession = Depends(get_db)) -> SessionOut:
     return _to_out(session_service.create_session(db, body), 0)
 
 
 @router.get("/{session_id}", response_model=SessionOut)
+@releases_db_connection
 def get_session(session_id: int, db: OrmSession = Depends(get_db)) -> SessionOut:
     sess = session_service.get_session_or_404(db, session_id)
     return _to_out(sess, session_service.checkin_count(db, sess.id))
 
 
 @router.patch("/{session_id}", response_model=SessionOut)
+@releases_db_connection
 def patch_session(
     session_id: int, body: SessionPatch, db: OrmSession = Depends(get_db)
 ) -> SessionOut:
@@ -65,17 +69,20 @@ def patch_session(
 
 
 @router.post("/{session_id}/code:regenerate", response_model=SessionOut)
+@releases_db_connection
 def regenerate_code(session_id: int, db: OrmSession = Depends(get_db)) -> SessionOut:
     sess = session_service.regenerate_code(db, session_id)
     return _to_out(sess, session_service.checkin_count(db, sess.id))
 
 
 @router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+@releases_db_connection
 def delete_session(session_id: int, db: OrmSession = Depends(get_db)) -> None:
     session_service.delete_session(db, session_id)
 
 
 @router.get("/{session_id}/checkins", response_model=CheckinPage)
+@releases_db_connection
 def list_checkins(
     session_id: int,
     db: OrmSession = Depends(get_db),

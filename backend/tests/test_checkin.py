@@ -4,10 +4,12 @@
 → 全部 200(1 个 ok + 59 个 duplicate),DB 恰 1 行。
 """
 
+import contextlib
 import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -170,11 +172,13 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.fixture()
-def live_server():
-    """真实 uvicorn 子进程(继承测试 env:acm_test 库 / redis db15 / 放宽的限流)。"""
+@contextlib.contextmanager
+def _run_uvicorn(extra_env: dict[str, str] | None = None):
+    """真实 uvicorn 子进程(继承测试 env:测试库 / redis db15 / 放宽的限流),可叠加环境覆盖。"""
     port = _free_port()
     backend_dir = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env.update(extra_env or {})
     proc = subprocess.Popen(  # noqa: S603 -- 固定 argv(sys.executable + 常量参数),无不可信输入
         [
             sys.executable,
@@ -187,24 +191,38 @@ def live_server():
             "warning",
         ],
         cwd=backend_dir,
-        env=os.environ.copy(),
+        env=env,
     )
     base = f"http://127.0.0.1:{port}"
-    for _ in range(100):
-        try:
-            httpx.get(base + "/api/health", timeout=0.5)
-            break
-        except httpx.TransportError:
-            time.sleep(0.1)
-    else:
-        proc.kill()
-        pytest.fail("uvicorn 子进程启动失败")
-    yield base
-    proc.terminate()
     try:
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        proc.kill()
+        for _ in range(100):
+            try:
+                httpx.get(base + "/api/health", timeout=0.5)
+                break
+            except httpx.TransportError:
+                time.sleep(0.1)
+        else:
+            pytest.fail("uvicorn 子进程启动失败")
+        yield base
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+@pytest.fixture()
+def live_server():
+    with _run_uvicorn() as base:
+        yield base
+
+
+@pytest.fixture()
+def tiny_pool_server():
+    """连接池容量仅 3(2+1)的真实服务:任何"持连接跨线程池边界"的写法都会在并发下卡死。"""
+    with _run_uvicorn({"DB_POOL_SIZE": "2", "DB_MAX_OVERFLOW": "1"}) as base:
+        yield base
 
 
 def test_concurrent_same_student_single_row(
@@ -231,3 +249,49 @@ def test_concurrent_same_student_single_row(
     assert kinds.count("ok") == 1, f"首签应恰 1 次:{kinds.count('ok')}"
     assert kinds.count("duplicate") == n - 1
     assert _db_checkin_count(sid) == 1  # 不丢不重:数据库恰好一行
+
+
+# ---------- 连接池/线程池死锁回归(审阅线索 → 本地复现的真缺陷) ----------
+
+
+def _burst(n: int, call) -> list:
+    """n 个线程在 Barrier 处就位后同时发起 call(i);异常(含超时)折算为 ("ERR", 类型名)。"""
+    barrier = threading.Barrier(n)
+
+    def run(i: int):
+        barrier.wait(timeout=30)
+        try:
+            return call(i)
+        except Exception as exc:  # noqa: BLE001 - 需统计一切失败形态(超时即死锁症状)
+            return ("ERR", type(exc).__name__)
+
+    with ThreadPoolExecutor(max_workers=n) as pool:
+        return list(pool.map(run, range(n)))
+
+
+def test_no_pool_deadlock_on_duplicate_checkin_path(
+    tiny_pool_server: str, member_and_session: tuple
+) -> None:
+    """重复签到分支:80 并发(> anyio 默认 40 线程令牌)打容量仅 3 的连接池,必须全部 200。
+
+    缺陷机理:该分支末尾的回查 SELECT 重新开启事务,连接被持有到响应序列化之后;而同步端点的
+    响应校验还需再申请一个线程池令牌 —— 持连接者等令牌、持令牌者等连接,互相等死。
+    """
+    student, code, _sid = member_and_session
+    url = tiny_pool_server + "/api/public/checkins"
+    payload = {"code": code, "student_no": student}
+    assert httpx.post(url, json=payload, timeout=20).json()["status"] == "ok"  # 之后全走 duplicate
+
+    results = _burst(80, lambda _i: httpx.post(url, json=payload, timeout=20).status_code)
+    assert results == [200] * 80, (
+        f"出现非 200(死锁/超时症状):{[r for r in results if r != 200][:5]}"
+    )
+
+
+def test_no_pool_deadlock_on_admin_read_path(tiny_pool_server: str, auth: dict) -> None:
+    """管理端只读端点同理:正常返回时事务不得保持打开。"""
+    url = tiny_pool_server + "/api/members"
+    results = _burst(80, lambda _i: httpx.get(url, headers=auth, timeout=20).status_code)
+    assert results == [200] * 80, (
+        f"出现非 200(死锁/超时症状):{[r for r in results if r != 200][:5]}"
+    )
