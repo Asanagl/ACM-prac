@@ -37,7 +37,8 @@ def _to_out(sess, count: int) -> SessionOut:
 @router.get("", response_model=SessionPage)
 def list_sessions(
     db: OrmSession = Depends(get_db),
-    page: int = Query(1, ge=1),
+    # page 上限防巨值 OFFSET 触发 PG bigint 溢出 → 500(Phase 2 审阅 L1 同类,预防性修复)
+    page: int = Query(1, ge=1, le=1_000_000),
     size: int = Query(20, ge=1, le=100),
 ) -> SessionPage:
     rows, total = session_service.list_sessions(db, page, size)
@@ -78,7 +79,7 @@ def delete_session(session_id: int, db: OrmSession = Depends(get_db)) -> None:
 def list_checkins(
     session_id: int,
     db: OrmSession = Depends(get_db),
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=1_000_000),  # 同 list_sessions:防巨值 OFFSET 500
     size: int = Query(50, ge=1, le=200),
 ) -> CheckinPage:
     session_service.get_session_or_404(db, session_id)
