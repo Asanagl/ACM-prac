@@ -18,7 +18,8 @@ router = APIRouter(
 @router.get("", response_model=MemberPage)
 def list_members(
     db: Session = Depends(get_db),
-    page: int = Query(1, ge=1),
+    # page 上限防巨值 OFFSET 触发 PG bigint 溢出 → 500(Phase 2 审阅 L1)
+    page: int = Query(1, ge=1, le=1_000_000),
     size: int = Query(20, ge=1, le=100),
     q: str | None = Query(None, max_length=64),
 ) -> MemberPage:

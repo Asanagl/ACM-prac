@@ -16,6 +16,9 @@ from app.models.member import Member
 from app.schemas.member import ImportReport, MemberCreate, RowError
 
 MAX_IMPORT_BYTES = 2 * 1024 * 1024  # 2MB
+# 行数上限(L3):2MB 字节上限内实测可塞 12 万行,逐行 N+1 查重会达分钟级;
+# 协会名册为百人量级,2 万行已有巨大余量,超出请分批导入
+MAX_IMPORT_ROWS = 20000
 
 # CSV 表头别名 → 字段(列序不限,未识别列忽略)
 _HEADER_ALIASES = {"学号": "student_no", "姓名": "name", "班级": "class_name"}
@@ -101,6 +104,11 @@ def import_members_csv(db: Session, raw: bytes) -> ImportReport:
         ) from None
     if not rows:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="空文件")
+    if len(rows) - 1 > MAX_IMPORT_ROWS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"行数超过上限({len(rows) - 1} > {MAX_IMPORT_ROWS}),请分批导入",
+        )
 
     header = [c.strip() for c in rows[0]]
     colmap: dict[str, int] = {}
@@ -122,50 +130,54 @@ def import_members_csv(db: Session, raw: bytes) -> ImportReport:
     errors: list[RowError] = []
     seen_in_file: dict[str, int] = {}
 
-    for row_no, row in enumerate(rows[1:], start=2):  # 行号 1-based,第 1 行为表头
-        if not any(c.strip() for c in row):
-            skipped += 1
-            continue
-        student_no = cell_of(row, "student_no")
-        name = cell_of(row, "name")
-        class_name = cell_of(row, "class_name") or None
-
-        if not student_no:
-            errors.append(RowError(row=row_no, reason="缺少学号"))
-            continue
-        if len(student_no) > 32:
-            errors.append(RowError(row=row_no, reason="学号超长(>32 字符)"))
-            continue
-        if not name:
-            errors.append(RowError(row=row_no, reason="缺少姓名"))
-            continue
-        if len(name) > 64 or (class_name and len(class_name) > 64):
-            errors.append(RowError(row=row_no, reason="姓名或班级超长(>64 字符)"))
-            continue
-        if student_no in seen_in_file:
-            errors.append(
-                RowError(
-                    row=row_no,
-                    reason=f"文件内学号重复(首见于第 {seen_in_file[student_no]} 行)",
-                )
-            )
-            continue
-        seen_in_file[student_no] = row_no
-
-        existing = db.execute(
-            select(Member).where(Member.student_no == student_no)
-        ).scalar_one_or_none()
-        if existing is not None:
-            existing.name = name
-            existing.class_name = class_name
-            if not existing.is_active:
-                existing.is_active = True  # 同一人回归:复活
-            updated += 1
-        else:
-            db.add(Member(student_no=student_no, name=name, class_name=class_name))
-            imported += 1
-
+    # M1 修复(Phase 2 审阅):try 必须包住整个循环而不仅是末尾 commit ——
+    # 循环内 SELECT 会对之前 db.add 的行触发 autoflush;若并发事务在中途提交了
+    # 同一新学号,唯一键冲突会在循环中途爆出,未捕获将成为 500。
+    # 现在两个冲突点(中途 autoflush / 末尾 commit)统一翻译为 409 请重试。
     try:
+        for row_no, row in enumerate(rows[1:], start=2):  # 行号 1-based,第 1 行为表头
+            if not any(c.strip() for c in row):
+                skipped += 1
+                continue
+            student_no = cell_of(row, "student_no")
+            name = cell_of(row, "name")
+            class_name = cell_of(row, "class_name") or None
+
+            if not student_no:
+                errors.append(RowError(row=row_no, reason="缺少学号"))
+                continue
+            if len(student_no) > 32:
+                errors.append(RowError(row=row_no, reason="学号超长(>32 字符)"))
+                continue
+            if not name:
+                errors.append(RowError(row=row_no, reason="缺少姓名"))
+                continue
+            if len(name) > 64 or (class_name and len(class_name) > 64):
+                errors.append(RowError(row=row_no, reason="姓名或班级超长(>64 字符)"))
+                continue
+            if student_no in seen_in_file:
+                errors.append(
+                    RowError(
+                        row=row_no,
+                        reason=f"文件内学号重复(首见于第 {seen_in_file[student_no]} 行)",
+                    )
+                )
+                continue
+            seen_in_file[student_no] = row_no
+
+            existing = db.execute(
+                select(Member).where(Member.student_no == student_no)
+            ).scalar_one_or_none()
+            if existing is not None:
+                existing.name = name
+                existing.class_name = class_name
+                if not existing.is_active:
+                    existing.is_active = True  # 同一人回归:复活
+                updated += 1
+            else:
+                db.add(Member(student_no=student_no, name=name, class_name=class_name))
+                imported += 1
+
         db.commit()  # 整文件一个事务:有效行要么全部生效,要么全部回滚
     except IntegrityError:
         db.rollback()
