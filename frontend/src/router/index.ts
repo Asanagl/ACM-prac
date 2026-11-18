@@ -11,6 +11,11 @@ const router = createRouter({
     { path: '/dashboard', name: 'dashboard', component: () => import('@/views/DashboardView.vue') },
     { path: '/members', name: 'members', component: () => import('@/views/MembersView.vue') },
     { path: '/sessions', name: 'sessions', component: () => import('@/views/SessionsView.vue') },
+    {
+      path: '/sessions/:id',
+      name: 'session-detail',
+      component: () => import('@/views/SessionDetailView.vue'),
+    },
     // catch-all:未知路径统一回看板,杜绝空白页(含 login?next= 的失效深链)
     { path: '/:pathMatch(.*)*', redirect: '/dashboard' },
   ],
