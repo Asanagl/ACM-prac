@@ -1,5 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
+import { TOKEN_KEY } from '@/api/http'
+
 const router = createRouter({
   history: createWebHistory(),
   routes: [
@@ -12,6 +14,18 @@ const router = createRouter({
   ],
 })
 
-// 登录守卫(token 校验与重定向)随 Phase 1 鉴权一起实现
+// 公开路由:登录页与成员签到页(成员无账号,凭签到码+学号签到)
+const PUBLIC_ROUTES = new Set(['login', 'checkin'])
+
+// 全局守卫:非公开路由必须持有 token,否则跳登录页并携带回跳地址。
+// 直接读 localStorage 而非 pinia store,避免守卫对 store 初始化时序的依赖;
+// token 真伪由后端校验,前端守卫只做 UX 层的重定向(401 拦截器兜底)。
+router.beforeEach((to) => {
+  const hasToken = !!localStorage.getItem(TOKEN_KEY)
+  if (!PUBLIC_ROUTES.has(String(to.name)) && !hasToken) {
+    return { name: 'login', query: { next: to.fullPath } }
+  }
+  return true
+})
 
 export default router
