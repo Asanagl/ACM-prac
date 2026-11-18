@@ -13,7 +13,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 前端:Vue 3 + Vite + TypeScript + Tailwind CSS + Pinia + vue-router + axios + ECharts,包管理 **pnpm**
 - 后端:Python(本地 3.14 venv;生产容器 python:3.12-slim)+ FastAPI + SQLAlchemy 2.x(**同步**引擎)+ psycopg 3 + Alembic + PyJWT + redis-py
 - 数据:PostgreSQL 16 + Redis 7(本地开发用 `docker-compose.dev.yml`;**dev PG 映射 127.0.0.1:5433**,因 host 自有 PostgreSQL 占用 5432——那个不是本项目的,不要动)
-- 部署:云服务器 124.222.134.112,全栈 Docker Compose(容器名 `acm-*` 前缀)+ host Nginx 反代 + certbot HTTPS,域名 `acm.eropchlight.top`
+- 部署:云服务器(IP 不入仓库,见维护者私人记录),全栈 Docker Compose(容器名 `acm-*` 前缀)+ host Nginx 反代 + certbot HTTPS,域名 `acm.eropchlight.top`
 
 ## 常用命令
 
@@ -49,7 +49,7 @@ make revision m="说明"  # alembic 自动生成迁移
 │   │   └── services/          # 业务逻辑:签到幂等、抽签、CSV 导入、聚合、限流
 │   ├── alembic/               # 迁移(唯一改 schema 途径)
 │   ├── scripts/loadtest.py    # asyncio+httpx 压测:成功率/P50/P95/P99
-│   └── tests/                 # pytest(conftest 提供 TestClient 与 DB fixture)
+│   └── tests/                 # pytest(conftest 提供 TestClient;写库测试的隔离方案 Phase 2 定)
 ├── frontend/                  # pnpm + Vite;src/{api,router,stores,views,components}
 └── deploy/                    # prod compose / nginx.conf.sample / deploy.sh / ROLLBACK.md(产物由维护者本人上服务器执行)
 ```

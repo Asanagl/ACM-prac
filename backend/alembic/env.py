@@ -15,11 +15,14 @@ from app.db.base import Base  # noqa: E402
 
 
 class _MigrationSettings(BaseSettings):
-    """迁移只需要 DATABASE_URL;与应用 Settings 解耦,避免跑迁移时被迫提供 JWT 密钥。"""
+    """迁移只需要 DATABASE_URL;与应用 Settings 解耦,避免跑迁移时被迫提供 JWT 密钥。
+
+    database_url 无默认值:env/CWD 配错时立即报错,而不是静默回退 dev 库把迁移打错库。
+    """
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    database_url: str = "postgresql+psycopg://acm:acm_dev_only@127.0.0.1:5433/acm"
+    database_url: str
 
 
 config = context.config
