@@ -19,6 +19,16 @@ class Settings(BaseSettings):
     admin_password: str = Field(min_length=8)
     access_token_expire_minutes: int = 720
     cors_origins: str = "http://localhost:5173"
+    # 限流(登录限流 = Phase 1 审阅决策;签到限流 = CLAUDE.md 决策 2)
+    checkin_rate_limit: int = 5  # 每 IP+学号 每窗口
+    login_rate_limit: int = 5  # 每 IP 每窗口
+    rate_limit_window_seconds: int = 60
+    # DB 连接池(每 worker 进程各自持有)。容量公式(本地压测实证,4 workers × 30 > 100 会打爆
+    # PG 默认 max_connections=100 报 "too many clients"):
+    #   workers × (db_pool_size + db_max_overflow) + 余量(admin/迁移 ~5) ≤ PG max_connections
+    # 默认 5+10:4 workers → 60,安全;若 Phase 8 生产需要更多 workers,先调 PG max_connections。
+    db_pool_size: int = 5
+    db_max_overflow: int = 10
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -3,6 +3,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.auth import router as auth_router
 from app.api.members import router as members_router
+from app.api.public import router as public_router
+from app.api.sessions import router as sessions_router
 from app.core.config import get_settings
 
 
@@ -31,6 +33,8 @@ def create_app() -> FastAPI:
 
     app.include_router(auth_router)
     app.include_router(members_router)
+    app.include_router(sessions_router)
+    app.include_router(public_router)
 
     return app
 

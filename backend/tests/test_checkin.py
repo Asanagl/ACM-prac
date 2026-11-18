@@ -1,0 +1,233 @@
+"""Phase 3 公开签到测试:幂等、防枚举、关闭拒签、限流、真实并发(进程级)。
+
+并发验收(用户指定必测):真实 uvicorn 子进程 + 60 并发同学号同场次
+→ 全部 200(1 个 ok + 59 个 duplicate),DB 恰 1 行。
+"""
+
+import os
+import socket
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+
+from app.core.config import get_settings
+from app.core.redis import get_redis
+from app.db.session import get_session_factory
+from app.models.checkin import Checkin
+from app.services.ratelimit import hit_rate_limit
+
+PASSWORD = "test-admin-password"  # 与 conftest.py 保持一致
+STUDENT = "2023010199"
+
+
+@pytest.fixture()
+def auth(client: TestClient) -> dict[str, str]:
+    token = client.post("/api/auth/login", json={"password": PASSWORD}).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture()
+def member_and_session(client: TestClient, auth: dict) -> tuple[str, str, int]:
+    """一个活跃成员 + 一个 open 场次 → (student_no, code, session_id)。"""
+    resp = client.post(
+        "/api/members",
+        headers=auth,
+        json={"student_no": STUDENT, "name": "签到测试", "class_name": "测试班"},
+    )
+    assert resp.status_code == 201
+    sess = client.post("/api/sessions", headers=auth, json={"title": "签到测试场"}).json()
+    return STUDENT, sess["code"], sess["id"]
+
+
+def _checkin(client: TestClient, code: str, student_no: str):
+    return client.post("/api/public/checkins", json={"code": code, "student_no": student_no})
+
+
+def _db_checkin_count(session_id: int | None = None) -> int:
+    with get_session_factory()() as db:
+        stmt = select(func.count()).select_from(Checkin)
+        if session_id is not None:
+            stmt = stmt.where(Checkin.session_id == session_id)
+        return db.execute(stmt).scalar_one()
+
+
+# ---------- 幂等与状态 ----------
+
+
+def test_checkin_ok_then_duplicate_idempotent(
+    client: TestClient, member_and_session: tuple
+) -> None:
+    student, code, sid = member_and_session
+    r1 = _checkin(client, code, student)
+    assert r1.status_code == 200
+    body1 = r1.json()
+    assert body1["status"] == "ok"
+    assert body1["session_title"] == "签到测试场"
+
+    r2 = _checkin(client, code, student)
+    assert r2.status_code == 200  # 幂等:重复签到仍 200
+    body2 = r2.json()
+    assert body2["status"] == "duplicate"
+    assert body2["checked_in_at"] == body1["checked_in_at"]  # 回显首次签到时间
+    assert _db_checkin_count(sid) == 1
+
+
+def test_checkin_closed_session_409(
+    client: TestClient, auth: dict, member_and_session: tuple
+) -> None:
+    student, code, sid = member_and_session
+    client.patch(f"/api/sessions/{sid}", headers=auth, json={"status": "closed"})
+    resp = _checkin(client, code, student)
+    assert resp.status_code == 409
+    assert _db_checkin_count(sid) == 0
+
+
+# ---------- 防枚举(404 不可区分) ----------
+
+
+def test_checkin_404_indistinguishable(
+    client: TestClient, auth: dict, member_and_session: tuple
+) -> None:
+    student, code, _sid = member_and_session
+    bad_code = _checkin(client, "NOSUCHCODE", student)
+    bad_student = _checkin(client, code, "0000000000")
+    assert bad_code.status_code == bad_student.status_code == 404
+    assert bad_code.json() == bad_student.json()  # 响应体完全一致,不可区分
+
+
+def test_checkin_soft_deleted_member_404_same_wording(
+    client: TestClient, auth: dict, member_and_session: tuple
+) -> None:
+    student, code, _sid = member_and_session
+    members = client.get("/api/members", headers=auth, params={"q": student}).json()["items"]
+    assert client.delete(f"/api/members/{members[0]['id']}", headers=auth).status_code == 204
+    resp = _checkin(client, code, student)
+    assert resp.status_code == 404
+    bad_code = _checkin(client, "NOSUCHCODE", student)
+    assert resp.json() == bad_code.json()  # 与"码无效"同话术
+
+
+# ---------- 限流 ----------
+
+
+def test_hit_rate_limit_sliding_window() -> None:
+    """限流器单元:窗口内超限拒绝,清空后恢复。"""
+    key = "acm:rl:test-unit"
+    assert hit_rate_limit(key, limit=2, window_seconds=60) is False
+    assert hit_rate_limit(key, limit=2, window_seconds=60) is False
+    assert hit_rate_limit(key, limit=2, window_seconds=60) is True
+    get_redis().flushdb()
+    assert hit_rate_limit(key, limit=2, window_seconds=60) is False
+
+
+def test_checkin_rate_limit_429(client: TestClient, member_and_session, monkeypatch) -> None:
+    student, code, _sid = member_and_session
+    monkeypatch.setattr(get_settings(), "checkin_rate_limit", 3)
+    codes = [_checkin(client, code, student).status_code for _ in range(5)]
+    assert codes[:3] == [200, 200, 200]  # ok + duplicate + duplicate
+    assert codes[3] == 429 and codes[4] == 429
+
+
+def test_login_rate_limit_429(client: TestClient, monkeypatch) -> None:
+    """登录限流(Phase 1 审阅决策落地):每 IP 窗口内超限 → 429。"""
+    monkeypatch.setattr(get_settings(), "login_rate_limit", 3)
+    codes = [
+        client.post("/api/auth/login", json={"password": "wrong-pass"}).status_code
+        for _ in range(5)
+    ]
+    assert codes[:3] == [401, 401, 401]
+    assert codes[3] == 429 and codes[4] == 429
+
+
+# ---------- 签到名单 ----------
+
+
+def test_session_checkins_list(client: TestClient, auth: dict, member_and_session: tuple) -> None:
+    student, code, sid = member_and_session
+    client.post("/api/members", headers=auth, json={"student_no": "2023010200", "name": "李四"})
+    assert _checkin(client, code, student).status_code == 200
+    assert _checkin(client, code, "2023010200").status_code == 200
+
+    body = client.get(f"/api/sessions/{sid}/checkins", headers=auth).json()
+    assert body["total"] == 2
+    assert {i["student_no"] for i in body["items"]} == {student, "2023010200"}
+    assert all(i["name"] for i in body["items"])  # 姓名快照在列
+
+
+# ---------- 真实并发(进程级,用户指定必测) ----------
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture()
+def live_server():
+    """真实 uvicorn 子进程(继承测试 env:acm_test 库 / redis db15 / 放宽的限流)。"""
+    port = _free_port()
+    backend_dir = Path(__file__).resolve().parents[1]
+    proc = subprocess.Popen(  # noqa: S603 -- 固定 argv(sys.executable + 常量参数),无不可信输入
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "app.main:app",
+            "--port",
+            str(port),
+            "--log-level",
+            "warning",
+        ],
+        cwd=backend_dir,
+        env=os.environ.copy(),
+    )
+    base = f"http://127.0.0.1:{port}"
+    for _ in range(100):
+        try:
+            httpx.get(base + "/api/health", timeout=0.5)
+            break
+        except httpx.TransportError:
+            time.sleep(0.1)
+    else:
+        proc.kill()
+        pytest.fail("uvicorn 子进程启动失败")
+    yield base
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+def test_concurrent_same_student_single_row(
+    live_server: str, client: TestClient, member_and_session: tuple
+) -> None:
+    """60 并发同学号同场次同时签到:全部 200、恰 1 个 ok、DB 恰 1 行。"""
+    student, code, sid = member_and_session
+    n = 60
+
+    def hit(_: int):
+        r = httpx.post(
+            live_server + "/api/public/checkins",
+            json={"code": code, "student_no": student},
+            timeout=30,
+        )
+        return r.status_code, (r.json().get("status") if r.status_code == 200 else None)
+
+    with ThreadPoolExecutor(max_workers=n) as pool:
+        results = list(pool.map(hit, range(n)))
+
+    statuses = [sc for sc, _ in results]
+    assert set(statuses) == {200}, f"存在非 200 响应:{statuses}"
+    kinds = [s for _, s in results]
+    assert kinds.count("ok") == 1, f"首签应恰 1 次:{kinds.count('ok')}"
+    assert kinds.count("duplicate") == n - 1
+    assert _db_checkin_count(sid) == 1  # 不丢不重:数据库恰好一行

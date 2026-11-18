@@ -1,7 +1,11 @@
 import os
 
-# 测试配置必须在导入 app 之前生效;测试固定使用独立测试库 acm_test,永不触碰 dev 库
+# 测试配置必须在导入 app 之前生效;测试固定使用独立测试库/独立 Redis db,永不触碰 dev 数据
 os.environ["DATABASE_URL"] = "postgresql+psycopg://acm:acm_dev_only@127.0.0.1:5433/acm_test"
+os.environ["REDIS_URL"] = "redis://127.0.0.1:6379/15"
+# 常规用例默认放宽限流(同 IP 的密集测试会互相干扰);限流专项用例用 monkeypatch 单独收紧
+os.environ["CHECKIN_RATE_LIMIT"] = "1000"
+os.environ["LOGIN_RATE_LIMIT"] = "1000"
 os.environ.setdefault("JWT_SECRET", "test-jwt-secret-0123456789abcdef")
 os.environ.setdefault("ADMIN_PASSWORD", "test-admin-password")
 
@@ -11,6 +15,7 @@ from alembic.config import Config  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import create_engine, text  # noqa: E402
 
+from app.core.redis import get_redis  # noqa: E402
 from app.db.base import Base  # noqa: E402
 from app.db.session import get_engine  # noqa: E402
 from app.main import create_app  # noqa: E402
@@ -32,6 +37,13 @@ def _prepare_test_database():
 
     cfg = Config("alembic.ini")  # 需在 backend/ 目录下运行(make test 已保证)
     command.upgrade(cfg, "head")
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _clean_redis():
+    """每个用例开始前清空测试 Redis db(限流窗口/签到码缓存),保证用例隔离。"""
+    get_redis().flushdb()
     yield
 
 
