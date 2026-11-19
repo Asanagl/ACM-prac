@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, File, Query, UploadFile, status
 from sqlalchemy.orm import Session
 
-from app.core.deps import require_admin
+from app.core.deps import PgId, require_admin
 from app.db.session import get_db, releases_db_connection
 from app.schemas.member import ImportReport, MemberCreate, MemberOut, MemberPage
 from app.services import member_service
@@ -47,5 +47,5 @@ def import_members(
 
 @router.delete("/{member_id}", status_code=status.HTTP_204_NO_CONTENT)
 @releases_db_connection
-def delete_member(member_id: int, db: Session = Depends(get_db)) -> None:
+def delete_member(member_id: PgId, db: Session = Depends(get_db)) -> None:
     member_service.soft_delete_member(db, member_id)
