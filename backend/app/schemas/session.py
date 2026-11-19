@@ -26,6 +26,7 @@ class SessionOut(BaseModel):
     status: str
     scheduled_at: datetime | None
     created_at: datetime
+    roster_size: int = 0  # 应到人数:创建时刻的活跃成员数,创建后固定
     checkin_count: int = 0
 
 

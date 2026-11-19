@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session as OrmSession
 
 from app.core.redis import get_redis
 from app.models.checkin import Checkin
+from app.models.member import Member
 from app.models.session import Session as SessionModel
 from app.schemas.session import SessionCreate, SessionPatch
 
@@ -110,11 +111,17 @@ def list_sessions(
 
 
 def create_session(db: OrmSession, data: SessionCreate) -> SessionModel:
+    # 固化应到人数 = 创建时刻的活跃成员数(见 SessionModel.roster_size 的口径说明)。
+    # 在重试循环外只取一次:码冲突重试不应让应到人数在同一次请求里变化。
+    roster_size = db.execute(
+        select(func.count()).select_from(Member).where(Member.is_active.is_(True))
+    ).scalar_one()
     for _ in range(5):  # 码空间 32^8,冲突概率可忽略;仍做有限重试保证鲁棒
         sess = SessionModel(
             title=data.title.strip(),
             code=generate_code(),
             status="open",
+            roster_size=roster_size,
             scheduled_at=data.scheduled_at,
         )
         db.add(sess)
