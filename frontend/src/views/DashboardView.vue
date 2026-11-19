@@ -8,6 +8,7 @@ import {
   type SessionRateRow,
 } from '@/api/dashboard'
 import { apiErrorDetail } from '@/api/errors'
+import { formatRate, sessionRateTooltip } from '@/utils/tooltip'
 import AppLayout from '@/components/AppLayout.vue'
 import EChart from '@/components/EChart.vue'
 
@@ -50,10 +51,8 @@ const leaderboardOption = computed(() => ({
   ],
 }))
 
-/** 签到率展示:null → "—";>100%(创建后新增成员并签到)如实显示并在图中标红,不截断 */
-function pct(r: SessionRateRow): string {
-  return r.rate === null ? '—' : `${(r.rate * 100).toFixed(1)}%`
-}
+// 签到率展示(null → "—";>100% 如实显示不截断)见 utils/tooltip.ts 的 pct
+const pct = formatRate
 
 // 柱状图:时间正序(旧→新)更符合直觉,后端按新→旧返回,这里反转;null 的场次不画柱
 const ratesChronological = computed(() => [...rates.value].reverse())
@@ -62,11 +61,8 @@ const ratesOption = computed(() => ({
   tooltip: {
     trigger: 'axis',
     axisPointer: { type: 'shadow' },
-    formatter: (params: { dataIndex: number }[]) => {
-      const r = ratesChronological.value[params[0]?.dataIndex ?? 0]
-      if (!r) return ''
-      return `${r.title}<br/>签到 ${r.checked_in} / 应到 ${r.roster_size}<br/>签到率 ${pct(r)}`
-    },
+    formatter: (params: { dataIndex: number }[]) =>
+      sessionRateTooltip(ratesChronological.value[params[0]?.dataIndex ?? 0]),
   },
   xAxis: {
     type: 'category',
@@ -124,16 +120,19 @@ onMounted(load)
         <p class="mt-1 text-xs text-gray-500">
           以学号为准统计,成员被删除后历史签到仍计入;并列时按学号升序。
         </p>
-        <p v-if="!leaderboard.length" class="py-10 text-center text-gray-400">
-          还没有任何签到记录
-        </p>
-        <EChart v-else :option="leaderboardOption" :height="Math.max(200, leaderboard.length * 36 + 40)" />
+        <p v-if="!leaderboard.length" class="py-10 text-center text-gray-400">还没有任何签到记录</p>
+        <EChart
+          v-else
+          :option="leaderboardOption"
+          :height="Math.max(200, leaderboard.length * 36 + 40)"
+        />
       </section>
 
       <section class="mt-6 rounded-lg border border-gray-200 bg-white p-5">
         <h2 class="font-semibold">每场签到率(最近 10 场)</h2>
         <p class="mt-1 text-xs text-gray-500">
-          签到率 = 签到人数 ÷ 场次创建时的应到人数。应到人数在创建时固定,之后成员增删不会改变历史场次的签到率。
+          签到率 = 签到人数 ÷
+          场次创建时的应到人数。应到人数在创建时固定,之后成员增删不会改变历史场次的签到率。
         </p>
         <p v-if="hasOverflow" class="mt-2 rounded bg-red-50 px-3 py-2 text-xs text-red-700">
           红色柱:签到人数超过创建时的应到人数(创建场次后才新增了成员并签到),按实际值显示,未截断。
@@ -153,7 +152,10 @@ onMounted(load)
             <tbody>
               <tr v-for="r in rates" :key="r.session_id" class="border-b last:border-0">
                 <td class="py-2">
-                  <RouterLink :to="`/sessions/${r.session_id}`" class="text-blue-600 hover:underline">
+                  <RouterLink
+                    :to="`/sessions/${r.session_id}`"
+                    class="text-blue-600 hover:underline"
+                  >
                     {{ r.title }}
                   </RouterLink>
                 </td>

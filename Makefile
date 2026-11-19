@@ -32,6 +32,7 @@ frontend:
 
 test:
 	cd backend && .venv/bin/pytest
+	cd frontend && pnpm test
 
 lint:
 	cd backend && .venv/bin/ruff check . && .venv/bin/ruff format --check .
