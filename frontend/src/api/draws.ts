@@ -33,6 +33,8 @@ export interface DrawSummary {
 export interface DrawPage {
   items: DrawSummary[]
   total: number
+  page: number
+  size: number
 }
 
 /** 抽签。刻意只传 n:seed 只能由服务端生成,客户端传 seed 会被后端 422 拒绝 */
@@ -40,8 +42,8 @@ export function createDraw(sessionId: number, n: number) {
   return http.post<DrawResult>(`/sessions/${sessionId}/draws`, { n })
 }
 
-export function listDraws(sessionId: number) {
-  return http.get<DrawPage>(`/sessions/${sessionId}/draws`)
+export function listDraws(sessionId: number, params: { page?: number; size?: number } = {}) {
+  return http.get<DrawPage>(`/sessions/${sessionId}/draws`, { params })
 }
 
 export function getDrawDetail(drawId: number) {

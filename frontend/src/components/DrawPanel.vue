@@ -22,15 +22,38 @@ const busy = ref(false)
 const error = ref('')
 const latest = ref<DrawResult | null>(null)
 const history = ref<DrawSummary[]>([])
+const historyTotal = ref(0)
+const historyPage = ref(1)
+const loadingMore = ref(false)
 const detail = ref<DrawDetail | null>(null)
 const detailBusy = ref(false)
 
+// 重新从第 1 页加载(首次进入 / 新抽签后 / 切换场次);翻页用 loadMore 追加
 async function loadHistory() {
   try {
-    const { data } = await listDraws(props.sessionId)
+    const { data } = await listDraws(props.sessionId, { page: 1 })
     history.value = data.items
+    historyTotal.value = data.total
+    historyPage.value = 1
   } catch (e) {
     error.value = apiErrorDetail(e, '加载抽签历史失败')
+  }
+}
+
+async function loadMore() {
+  if (loadingMore.value) return
+  loadingMore.value = true
+  try {
+    const { data } = await listDraws(props.sessionId, { page: historyPage.value + 1 })
+    // 按 draw_id 去重追加:翻页期间若有新抽签插入,偏移会错位,可能带来重复项
+    const seen = new Set(history.value.map((h) => h.draw_id))
+    history.value = [...history.value, ...data.items.filter((h) => !seen.has(h.draw_id))]
+    historyTotal.value = data.total
+    historyPage.value += 1
+  } catch (e) {
+    error.value = apiErrorDetail(e, '加载更多历史失败')
+  } finally {
+    loadingMore.value = false
   }
 }
 
@@ -140,7 +163,7 @@ watch(() => props.sessionId, loadHistory)
 
     <!-- 历史与复查 -->
     <div v-if="history.length" class="mt-6">
-      <h3 class="text-sm font-semibold text-gray-700">抽签历史({{ history.length }} 次)</h3>
+      <h3 class="text-sm font-semibold text-gray-700">抽签历史(共 {{ historyTotal }} 次)</h3>
       <ul class="mt-2 divide-y divide-gray-100 rounded-lg border border-gray-200">
         <li v-for="h in history" :key="h.draw_id" class="px-4 py-3 text-sm">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -168,8 +191,9 @@ watch(() => props.sessionId, loadHistory)
               随机种子:<code class="font-mono select-all">{{ detail.seed }}</code>
             </p>
             <p class="mt-1">
-              复现方法:对名单中每人计算 <code class="font-mono">SHA-256("种子|学号")</code>,按摘要升序取前
-              {{ detail.n }} 个,与上方名单应完全一致。
+              复现方法:对名单中每人计算 <code class="font-mono">SHA-256("种子|学号")</code>(UTF-8,
+              学号原样不 trim),按 64 位十六进制摘要升序取前 {{ detail.n }} 个,与上方名单应完全一致;
+              名单顺序不影响结果。
             </p>
             <details class="mt-2">
               <summary class="cursor-pointer text-gray-500">
@@ -182,6 +206,14 @@ watch(() => props.sessionId, loadHistory)
           </div>
         </li>
       </ul>
+      <button
+        v-if="history.length < historyTotal"
+        class="mt-3 w-full rounded-md border border-gray-300 py-2 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-50"
+        :disabled="loadingMore"
+        @click="loadMore"
+      >
+        {{ loadingMore ? '加载中…' : `加载更多(已显示 ${history.length} / ${historyTotal})` }}
+      </button>
     </div>
   </section>
 </template>
