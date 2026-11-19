@@ -18,8 +18,12 @@ class Draw(Base):
     __tablename__ = "draws"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # RESTRICT 而非 CASCADE(维护者决策,Phase 4 审阅 F1):有抽签记录的场次不可删除。
+    # 抽签的公平性靠"证据可复查"支撑,若删场次能级联抹掉证据,管理员就能"抽到满意为止、
+    # 不满意就删场次",既拦不住也审计不到。必须落在数据库约束而非服务层检查:
+    # 检查与删除之间另一请求可能恰好抽了一次签 → 被级联抹掉;约束能挡住所有写入路径。
     session_id: Mapped[int] = mapped_column(
-        ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False, index=True
+        ForeignKey("sessions.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     n: Mapped[int] = mapped_column(Integer, nullable=False)
     seed: Mapped[str] = mapped_column(String(64), nullable=False)

@@ -1,4 +1,4 @@
-"""Phase 4 抽签测试:边界、独立复现、公平性、证据链不可变、级联。
+"""Phase 4 抽签测试:边界、独立复现、公平性、证据链不可变、抽签后禁止删场次。
 
 核心验收(用户门禁重点:抽签公平性)分三层:
   1. 正确性边界:空池 409 / n 越界 422 / n=池全中不重复
@@ -27,10 +27,14 @@ def auth(client: TestClient) -> dict[str, str]:
 
 
 def _make_session_with_checkins(
-    client: TestClient, auth: dict, count: int
+    client: TestClient, auth: dict, count: int, prefix: str = "S"
 ) -> tuple[int, str, list]:
-    """建 count 个成员 + 一个场次,全部签到。返回 (session_id, code, [student_no...])。"""
-    students = [f"S{i:04d}" for i in range(1, count + 1)]
+    """建 count 个成员 + 一个场次,全部签到。返回 (session_id, code, [student_no...])。
+
+    prefix:学号前缀。单测试内需要多次调用(如多轮并发)时必须传不同前缀,
+    否则第二次建成员会撞学号唯一约束(409)。默认 "S" 保持其它测试的既有行为不变。
+    """
+    students = [f"{prefix}{i:04d}" for i in range(1, count + 1)]
     for no in students:
         assert (
             client.post(
@@ -219,13 +223,135 @@ def test_draw_detail_404(client: TestClient, auth: dict) -> None:
     assert client.get("/api/draws/999999", headers=auth).status_code == 404
 
 
-def test_delete_session_cascades_draws(client: TestClient, auth: dict) -> None:
-    sid, _code, _students = _make_session_with_checkins(client, auth, 5)
-    _draw(client, auth, sid, 2)
-    assert client.delete(f"/api/sessions/{sid}", headers=auth).status_code == 204
+# ---------- 抽签证据保护:有抽签记录的场次禁止删除(维护者决策,Phase 4 审阅 F1) ----------
+# 背景:原先 DELETE /api/sessions/{id} 经 FK CASCADE 会抹除抽签证据,管理员可"抽到满意为止、
+# 不满意就删场次",既拦不住也审计不到。现改为 draws.session_id ON DELETE RESTRICT。
+
+
+def test_delete_session_with_draws_is_409_and_keeps_everything(
+    client: TestClient, auth: dict
+) -> None:
+    sid, code, _students = _make_session_with_checkins(client, auth, 5)
+    created = _draw(client, auth, sid, 2).json()
+
+    r = client.delete(f"/api/sessions/{sid}", headers=auth)
+    assert r.status_code == 409
+    assert "抽签" in r.json()["detail"]
+
+    # 一切原样保留:场次、签到、抽签证据(含可复查详情)、公开签到码
+    assert client.get(f"/api/sessions/{sid}", headers=auth).status_code == 200
+    assert client.get(f"/api/sessions/{sid}/checkins", headers=auth).json()["total"] == 5
+    detail = client.get(f"/api/draws/{created['draw_id']}", headers=auth)
+    assert detail.status_code == 200
+    assert [w["student_no"] for w in detail.json()["results"]] == [
+        w["student_no"] for w in created["results"]
+    ]
+    assert client.get(f"/api/public/sessions/{code}").status_code == 200  # 缓存也未被误清
     with get_session_factory()() as db:
-        assert db.execute(select(func.count()).select_from(Draw)).scalar_one() == 0
-        assert db.execute(select(func.count()).select_from(DrawResult)).scalar_one() == 0
+        assert db.execute(select(func.count()).select_from(Draw)).scalar_one() == 1
+        assert db.execute(select(func.count()).select_from(DrawResult)).scalar_one() == 2
+
+
+def test_delete_session_without_draws_still_works_and_cascades_checkins(
+    client: TestClient, auth: dict
+) -> None:
+    """未抽过签的场次仍可删除(压测/误建场次的清理路径不能被破坏),签到记录照旧级联。"""
+    from app.models.checkin import Checkin
+
+    sid, code, _students = _make_session_with_checkins(client, auth, 4)
+    assert client.delete(f"/api/sessions/{sid}", headers=auth).status_code == 204
+    assert client.get(f"/api/sessions/{sid}", headers=auth).status_code == 404
+    assert client.get(f"/api/public/sessions/{code}").status_code == 404
+    with get_session_factory()() as db:
+        assert db.execute(select(func.count()).select_from(Checkin)).scalar_one() == 0
+
+
+def test_database_itself_refuses_to_delete_session_with_draws(
+    client: TestClient, auth: dict
+) -> None:
+    """【关键】绕过服务层,直接在数据库层删除:必须被外键 RESTRICT 拒绝。
+
+    只靠服务层"先查有没有抽签再删"有竞态:检查之后、删除之前另一请求恰好抽了一次签,
+    就会被级联抹掉。唯有数据库约束能挡住所有写入路径(含将来新增的任何代码路径、人工 SQL)。
+    """
+    from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError
+
+    sid, _code, _students = _make_session_with_checkins(client, auth, 3)
+    _draw(client, auth, sid, 1)
+    with get_session_factory()() as db:
+        with pytest.raises(IntegrityError):
+            db.execute(text("DELETE FROM sessions WHERE id = :i"), {"i": sid})
+            db.commit()
+        db.rollback()
+        assert db.execute(select(func.count()).select_from(Draw)).scalar_one() == 1
+
+
+def test_delete_and_draw_race_never_500_and_never_erases_evidence(
+    app, client: TestClient, auth: dict
+) -> None:
+    """真并发(多轮):一边删场次、一边抽签,逐轮核对结局,必须同时满足两条不变式:
+
+    1. **绝不 500**:抽签读池与写入之间场次被删,INSERT 违反外键 → IntegrityError。
+       这条曾未被翻译而直接 500(Phase 4 修复 F1 时由本测试暴露,在 CASCADE 时代就已存在)
+    2. **绝不出现『抽签成功但证据消失』**
+
+    合法结局只有:
+      ① 先抽后删 → 抽签 201,删除 409,证据在
+      ② 先删后抽,抽签在删除前通过了场次存在性检查 → 删除 204,抽签 404 或 409:
+         - 404:读池后写入前撞上删除,FK 违例被翻译为"场次不存在"
+         - 409:删除已落地并级联清空签到,抽签读到的是空池("没有人签到")
+         (两者都表示"无可抽取的内容",无任何抽签记录落库;结局集合由 60 轮并发实测归纳,
+          最初漏列了 409 这一项 —— 属于对合法集合的遗漏,而非业务缺陷)
+    用 raise_server_exceptions=False 的客户端,让 500 以状态码呈现而不是被吞成线程内异常。
+    """
+    import threading
+
+    from fastapi.testclient import TestClient as TC
+
+    safe = TC(app, raise_server_exceptions=False)
+    bad: list[str] = []
+    for i in range(25):
+        sid, _code, _students = _make_session_with_checkins(
+            client, auth, 3 + (i % 3), prefix=f"R{i:02d}x"
+        )
+        barrier = threading.Barrier(2)
+        out: dict = {}
+
+        def do_delete(sid=sid, barrier=barrier, out=out) -> None:
+            barrier.wait(timeout=10)
+            out["delete"] = safe.delete(f"/api/sessions/{sid}", headers=auth).status_code
+
+        def do_draw(sid=sid, barrier=barrier, out=out) -> None:
+            barrier.wait(timeout=10)
+            r = safe.post(f"/api/sessions/{sid}/draws", headers=auth, json={"n": 1})
+            out["draw"] = r.status_code
+            out["draw_id"] = r.json().get("draw_id") if r.status_code == 201 else None
+
+        ts = [threading.Thread(target=do_delete), threading.Thread(target=do_draw)]
+        [t.start() for t in ts]
+        [t.join(timeout=30) for t in ts]
+
+        if out["draw"] == 201:
+            ok = out["delete"] == 409 and (
+                client.get(f"/api/draws/{out['draw_id']}", headers=auth).status_code == 200
+            )
+        else:
+            ok = out["draw"] in (404, 409) and out["delete"] == 204
+        if not ok:
+            bad.append(f"第{i}轮 draw={out.get('draw')} delete={out.get('delete')}")
+    assert not bad, "出现非法结局(500 或证据消失):" + "; ".join(bad)
+
+    # 全局不变式:不存在"场次已不在、抽签记录却还在"的孤儿(RESTRICT 保证不会有)
+    with get_session_factory()() as db:
+        from app.models.session import Session as SessionModel
+
+        orphans = db.execute(
+            select(func.count())
+            .select_from(Draw)
+            .where(~Draw.session_id.in_(select(SessionModel.id)))
+        ).scalar_one()
+    assert orphans == 0, f"出现 {orphans} 条孤儿抽签记录"
 
 
 # ---------- 3. 公平性:统计检验 ----------

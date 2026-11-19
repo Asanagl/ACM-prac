@@ -6,6 +6,7 @@
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as OrmSession
 
 from app.models.checkin import Checkin
@@ -50,19 +51,26 @@ def create_draw(db: OrmSession, session_id: int, n: int) -> DrawOut:
         # 快照只存算法与复查所需的字段,不含内部 member_id
         pool_snapshot=[{"student_no": m["student_no"], "name": m["name"]} for m in pool],
     )
-    db.add(draw)
-    db.flush()  # 取得 draw.id
-    db.add_all(
-        DrawResult(
-            draw_id=draw.id,
-            member_id=member_by_no[w["student_no"]],
-            student_no=w["student_no"],
-            name=w["name"],
-            position=i,
+    try:
+        db.add(draw)
+        db.flush()  # 取得 draw.id
+        db.add_all(
+            DrawResult(
+                draw_id=draw.id,
+                member_id=member_by_no[w["student_no"]],
+                student_no=w["student_no"],
+                name=w["name"],
+                position=i,
+            )
+            for i, w in enumerate(winners, start=1)
         )
-        for i, w in enumerate(winners, start=1)
-    )
-    db.commit()  # draws 与 draw_results 同一事务:要么都在,要么都不在
+        db.commit()  # draws 与 draw_results 同一事务:要么都在,要么都不在
+    except IntegrityError:
+        # 读池与写入之间,场次被并发删除 → draws.session_id 外键违例。
+        # 此时本次抽签没有任何记录落库(同一事务整体回滚),对调用方等价于"场次不存在"。
+        # (原先未翻译而直接 500;在 CASCADE 时代就存在,修复 F1 的并发测试把它暴露出来)
+        db.rollback()
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="场次不存在") from None
     db.refresh(draw)
     return DrawOut(
         draw_id=draw.id,

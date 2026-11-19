@@ -91,7 +91,7 @@ async function onRegenerate(s: SessionItem) {
 async function onDelete(s: SessionItem) {
   if (
     !window.confirm(
-      `删除场次「${s.title}」?其全部签到记录【和抽签历史(含可供复查的随机种子与名单快照)】将一并删除,不可恢复。`,
+      `删除场次「${s.title}」?其全部签到记录将一并删除,不可恢复。\n(已有抽签记录的场次不允许删除。)`,
     )
   )
     return

@@ -160,13 +160,35 @@ def regenerate_code(db: OrmSession, session_id: int) -> SessionModel:
     )
 
 
-def delete_session(db: OrmSession, session_id: int) -> None:
-    """硬删场次(checkins 由 FK ON DELETE CASCADE 级联清理)。
+# draws.session_id 外键的约束名(PG 默认命名,迁移里显式固定)。按它精确识别「被抽签记录阻止」,
+# 而不是匹配错误消息字符串 —— 消息随语言/版本变化,且会把无关的外键冲突误报成这个原因。
+_DRAWS_FK = "draws_session_id_fkey"
 
-    用途:管理员清理误建场次 + 压测数据经应用层清理(红线:禁止直接操作生产库)。
+
+def delete_session(db: OrmSession, session_id: int) -> None:
+    """硬删场次。签到记录由 FK ON DELETE CASCADE 级联清理;**有抽签记录的场次禁止删除**。
+
+    抽签的公平性靠"证据可复查"支撑(seed + 名单快照 + 结果)。若删场次能级联抹掉证据,管理员就能
+    "抽到满意为止、不满意就删场次",既拦不住也审计不到(Phase 4 审阅 F1,维护者选方案 1)。
+
+    拒绝由数据库约束完成(draws.session_id ON DELETE RESTRICT),本函数只负责把冲突翻译成 409。
+    刻意不在这里"先查有没有抽签再删":检查与删除之间另一个请求可能恰好抽了一次签,
+    会被级联抹掉;只有数据库约束能挡住所有写入路径。
+
+    用途:清理误建场次 + 压测数据经应用层清理(红线:禁止直接操作生产库)。
+    压测场次不会被抽签,因此仍可正常清理。
     """
     sess = get_session_or_404(db, session_id)
     code = sess.code
     db.delete(sess)
-    db.commit()
-    invalidate_code_cache(code)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        if getattr(getattr(exc.orig, "diag", None), "constraint_name", None) == _DRAWS_FK:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail="该场次已有抽签记录,为保证抽签结果可复查,不允许删除",
+            ) from None
+        raise  # 其它外键/完整性错误不是本函数该吞的,交给全局处理暴露出来
+    invalidate_code_cache(code)  # 仅在删除确实成功后才清缓存
