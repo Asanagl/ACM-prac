@@ -287,6 +287,46 @@ def test_database_itself_refuses_to_delete_session_with_draws(
         assert db.execute(select(func.count()).select_from(Draw)).scalar_one() == 1
 
 
+def test_unrelated_integrity_error_is_not_misreported_as_draw_block(
+    client: TestClient, auth: dict, monkeypatch
+) -> None:
+    """翻译不能过宽:删除时遇到【与抽签无关】的完整性错误,不得被误报成"该场次已有抽签记录"。
+
+    409 的文案会直接展示给管理员并驱动其决策。若把任意 IntegrityError 都说成"有抽签",
+    真正的故障(如将来新增的其它外键)会被这句话掩盖,排查方向被带偏。
+    只有约束名恰为 draws_session_id_fkey 的冲突才允许翻译,其余必须原样抛出。
+    """
+    from sqlalchemy.exc import IntegrityError
+
+    from app.services import session_service
+
+    sid, _code, _students = _make_session_with_checkins(client, auth, 3)  # 注意:没有抽签
+
+    class _Diag:
+        constraint_name = "some_other_table_fkey"  # 不是 draws_session_id_fkey
+
+    class _Orig(Exception):
+        diag = _Diag()
+
+    real_commit = session_service.OrmSession.commit
+
+    def fake_commit(self):  # 仅让删除这一次提交失败
+        self.rollback()
+        raise IntegrityError("DELETE ...", {}, _Orig())
+
+    monkeypatch.setattr(session_service.OrmSession, "commit", fake_commit)
+    from fastapi.testclient import TestClient as TC
+
+    from app.main import create_app  # noqa: F401  (确保应用已构建;实际使用下方 safe 客户端)
+
+    safe = TC(client.app, raise_server_exceptions=False)
+    r = safe.delete(f"/api/sessions/{sid}", headers=auth)
+    monkeypatch.setattr(session_service.OrmSession, "commit", real_commit)
+
+    assert r.status_code == 500, f"无关的完整性错误应作为 500 暴露,实际 {r.status_code}"
+    assert "抽签" not in r.text, "无关的完整性错误被误报成了『有抽签记录』"
+
+
 def test_delete_and_draw_race_never_500_and_never_erases_evidence(
     app, client: TestClient, auth: dict
 ) -> None:
