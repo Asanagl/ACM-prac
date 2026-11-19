@@ -1,4 +1,5 @@
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.auth import router as auth_router
@@ -7,6 +8,7 @@ from app.api.members import router as members_router
 from app.api.public import router as public_router
 from app.api.sessions import router as sessions_router
 from app.core.config import get_settings
+from app.core.errors import validation_error_handler
 
 
 def create_app() -> FastAPI:
@@ -19,6 +21,7 @@ def create_app() -> FastAPI:
         redoc_url=None,
         openapi_url="/api/openapi.json",
     )
+    app.add_exception_handler(RequestValidationError, validation_error_handler)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,

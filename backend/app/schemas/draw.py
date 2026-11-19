@@ -51,3 +51,5 @@ class DrawSummary(BaseModel):
 class DrawPage(BaseModel):
     items: list[DrawSummary]
     total: int
+    page: int
+    size: int

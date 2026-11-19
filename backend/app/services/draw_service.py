@@ -5,7 +5,7 @@
 """
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session as OrmSession
 
 from app.models.checkin import Checkin
@@ -90,13 +90,45 @@ def _winners(db: OrmSession, draw_id: int) -> list[DrawWinner]:
     return [DrawWinner(position=r.position, student_no=r.student_no, name=r.name) for r in rows]
 
 
-def list_draws(db: OrmSession, session_id: int) -> DrawPage:
+DEFAULT_PAGE_SIZE = 20
+
+
+def list_draws(db: OrmSession, session_id: int, page: int, size: int) -> DrawPage:
+    """抽签历史(新的在前),分页。
+
+    SQL 条数与页内行数无关:1 次 count + 1 次取 draws + 1 次按 draw_id IN (...) 批量取结果
+    (此前对每条 draw 单独查一次结果,即 N+1)。
+    """
     session_service.get_session_or_404(db, session_id)
+    total = db.execute(
+        select(func.count()).select_from(Draw).where(Draw.session_id == session_id)
+    ).scalar_one()
     draws = (
-        db.execute(select(Draw).where(Draw.session_id == session_id).order_by(Draw.id.desc()))
+        db.execute(
+            select(Draw)
+            .where(Draw.session_id == session_id)
+            .order_by(Draw.id.desc())
+            .offset((page - 1) * size)
+            .limit(size)
+        )
         .scalars()
         .all()
     )
+    winners_by_draw: dict[int, list[DrawWinner]] = {d.id: [] for d in draws}
+    if draws:
+        rows = (
+            db.execute(
+                select(DrawResult)
+                .where(DrawResult.draw_id.in_(winners_by_draw))
+                .order_by(DrawResult.draw_id, DrawResult.position)
+            )
+            .scalars()
+            .all()
+        )
+        for r in rows:
+            winners_by_draw[r.draw_id].append(
+                DrawWinner(position=r.position, student_no=r.student_no, name=r.name)
+            )
     return DrawPage(
         items=[
             DrawSummary(
@@ -105,11 +137,13 @@ def list_draws(db: OrmSession, session_id: int) -> DrawPage:
                 pool_size=d.pool_size,
                 algorithm=d.algorithm,
                 created_at=d.created_at,
-                results=_winners(db, d.id),
+                results=winners_by_draw[d.id],
             )
             for d in draws
         ],
-        total=len(draws),
+        total=total,
+        page=page,
+        size=size,
     )
 
 

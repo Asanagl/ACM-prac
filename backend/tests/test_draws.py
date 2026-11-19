@@ -303,3 +303,96 @@ def test_full_256bit_digest_is_used_for_ranking(monkeypatch) -> None:
     pool = [{"student_no": f"T{i:03d}", "name": "x"} for i in (5, 1, 9, 3, 7)]
     got = [m["student_no"] for m in draw_algo.draw(pool, 3, "any-seed")]
     assert got == ["T001", "T003", "T005"], "全并列时应严格按学号升序裁决"
+
+
+# 黄金向量:下面的摘要由 bash `printf '%s|%s' SEED NO | sha256sum` 独立算出(不经过任何 Python 代码)。
+# 它把规范里的编码细节钉死:UTF-8、学号原样、含 "|" 无歧义、NFC/NFD 视为不同学号。
+# 以后任何人改了拼接格式、编码或归一化方式,这里立刻红。
+_GOLDEN_SEED = "00112233445566778899aabbccddeeff"
+_GOLDEN = {
+    "S0001": "a737ed69882cb231ebee45da4068314b517b7cf06ceca4c3c8a3ce408e9c17ae",
+    "学号甲": "6c91c3a9bc4c00671363eace52e793e75c159c486819fa6b33dceeee291ce504",
+    "A|1": "d0268bf5fce2dc0cd52b56a9303e48d2e920ee7ff19fb76f33f1bef20fa52ce3",
+    "é": "30cc1a14bbb83c92386c7ad7795365106190ef998dc5fa4dfca19ded72570fd4",
+}
+
+
+@pytest.mark.parametrize(("student_no", "expected"), list(_GOLDEN.items()))
+def test_rank_digest_matches_independently_computed_golden_vectors(student_no, expected) -> None:
+    from app.services.draw_algo import rank_digest
+
+    assert rank_digest(_GOLDEN_SEED, student_no) == expected
+
+
+def test_nfc_and_nfd_student_no_are_distinct_not_normalized() -> None:
+    """规范声明『不做 Unicode 归一化』:NFC 与 NFD 的同形字符是两个不同学号。"""
+    import unicodedata
+
+    from app.services.draw_algo import rank_digest
+
+    nfc, nfd = unicodedata.normalize("NFC", "é"), unicodedata.normalize("NFD", "é")
+    assert nfc != nfd
+    assert rank_digest(_GOLDEN_SEED, nfc) != rank_digest(_GOLDEN_SEED, nfd)
+    assert rank_digest(_GOLDEN_SEED, nfc) == _GOLDEN["é"]  # 黄金向量用的是 NFC 形式
+
+
+# ---------- 历史列表:分页 + 无 N+1(Phase 4 审阅 F3) ----------
+
+
+def _many_draws(client: TestClient, auth: dict, rounds: int) -> tuple[int, list[int]]:
+    sid, _code, _students = _make_session_with_checkins(client, auth, 6)
+    ids = [_draw(client, auth, sid, 2).json()["draw_id"] for _ in range(rounds)]
+    return sid, ids  # ids 为创建顺序(旧→新)
+
+
+def test_draw_history_is_paginated_newest_first(client: TestClient, auth: dict) -> None:
+    sid, ids = _many_draws(client, auth, 7)
+    p1 = client.get(
+        f"/api/sessions/{sid}/draws", headers=auth, params={"page": 1, "size": 3}
+    ).json()
+    p3 = client.get(
+        f"/api/sessions/{sid}/draws", headers=auth, params={"page": 3, "size": 3}
+    ).json()
+    assert p1["total"] == p3["total"] == 7  # total 是总数,不是本页条数
+    assert [d["draw_id"] for d in p1["items"]] == [ids[6], ids[5], ids[4]]  # 新的在前
+    assert [d["draw_id"] for d in p3["items"]] == [ids[0]]  # 尾页只剩 1 条
+    assert all(len(d["results"]) == 2 for d in p1["items"])  # 分页后每项仍带结果
+
+
+@pytest.mark.parametrize(
+    "params", [{"page": 0}, {"page": -1}, {"size": 0}, {"size": 101}, {"page": 10**19}]
+)
+def test_draw_history_pagination_params_validated(client: TestClient, auth: dict, params) -> None:
+    sid, _ids = _many_draws(client, auth, 1)
+    r = client.get(f"/api/sessions/{sid}/draws", headers=auth, params=params)
+    assert r.status_code == 422, f"{params} → {r.status_code}"
+
+
+def test_draw_history_default_page_size_bounds_response(client: TestClient, auth: dict) -> None:
+    """不传分页参数时也必须有上限,否则管理员连点即可刷出无界响应。"""
+    sid, _ids = _many_draws(client, auth, 25)
+    body = client.get(f"/api/sessions/{sid}/draws", headers=auth).json()
+    assert body["total"] == 25
+    assert 0 < len(body["items"]) < 25, "默认页大小必须小于全部条数,响应才是有界的"
+
+
+def test_draw_history_query_count_does_not_grow_with_rows(client: TestClient, auth: dict) -> None:
+    """N+1 回归:历史列表的 SQL 条数必须与抽签次数无关。"""
+    from sqlalchemy import event
+
+    from app.db.session import get_engine
+
+    sid, _ids = _many_draws(client, auth, 12)
+    counter = {"n": 0}
+
+    def _count(*_a, **_k) -> None:
+        counter["n"] += 1
+
+    engine = get_engine()
+    event.listen(engine, "before_cursor_execute", _count)
+    try:
+        r = client.get(f"/api/sessions/{sid}/draws", headers=auth, params={"size": 12})
+    finally:
+        event.remove(engine, "before_cursor_execute", _count)
+    assert r.status_code == 200 and len(r.json()["items"]) == 12
+    assert counter["n"] <= 6, f"12 条历史用了 {counter['n']} 条 SQL,疑似 N+1"
