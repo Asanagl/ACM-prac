@@ -253,3 +253,132 @@ def test_dashboard_sql_count_does_not_grow_with_rows(client: TestClient, auth: d
         event.remove(engine, "before_cursor_execute", _count)
     assert board_n <= 2, f"排行用了 {board_n} 条 SQL"
     assert rates_n <= 2, f"签到率用了 {rates_n} 条 SQL"
+
+
+# ---------- roster_size 可修正(Phase 5 审阅:口径缺陷的出口,issue #11) ----------
+# 背景:签到要求学号是活跃成员,所以任何签到都发生在名册导入【之后】。「先建场次、再导入新生名册」
+# 这条正常路径里,创建时固化的 roster_size 注定偏小甚至为 0;而有抽签记录的场次又不能删除重建。
+# 所以必须给管理员一个修正出口,否则一次建错看板就永远是错的。
+
+
+def _make_session(client: TestClient, auth: dict, title: str = "t", **extra) -> dict:
+    r = client.post("/api/sessions", headers=auth, json={"title": title, **extra})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _patch(client: TestClient, auth: dict, sid: int, **body):
+    return client.patch(f"/api/sessions/{sid}", headers=auth, json=body)
+
+
+def _rate_of(client: TestClient, auth: dict, sid: int) -> dict:
+    return next(r for r in _rates(client, auth).json() if r["session_id"] == sid)
+
+
+def test_core_scenario_empty_roster_then_import_then_fix(client: TestClient, auth: dict) -> None:
+    """【核心场景】名册为空时建场次 → 导入并签到 → 率为 null → 管理员修正后率正确。"""
+    sess = _make_session(client, auth, "先建后导入")
+    assert sess["roster_size"] == 0  # 创建时没有任何成员
+
+    for i in range(1, 5):
+        client.post("/api/members", headers=auth, json={"student_no": f"F{i}", "name": f"f{i}"})
+        client.post("/api/public/checkins", json={"code": sess["code"], "student_no": f"F{i}"})
+    row = _rate_of(client, auth, sess["id"])
+    assert (row["checked_in"], row["roster_size"], row["rate"]) == (4, 0, None)
+
+    assert _patch(client, auth, sess["id"], roster_size=8).status_code == 200
+    row = _rate_of(client, auth, sess["id"])
+    assert (row["checked_in"], row["roster_size"]) == (4, 8)
+    assert row["rate"] == pytest.approx(0.5)
+
+
+def test_patch_roster_size_ok_and_returned(client: TestClient, auth: dict) -> None:
+    sess = _make_session(client, auth)
+    r = _patch(client, auth, sess["id"], roster_size=42)
+    assert r.status_code == 200 and r.json()["roster_size"] == 42
+    assert client.get(f"/api/sessions/{sess['id']}", headers=auth).json()["roster_size"] == 42
+
+
+def test_patch_without_roster_size_leaves_it_unchanged(client: TestClient, auth: dict) -> None:
+    for i in range(3):
+        client.post("/api/members", headers=auth, json={"student_no": f"K{i}", "name": "k"})
+    sess = _make_session(client, auth)
+    assert sess["roster_size"] == 3
+    assert _patch(client, auth, sess["id"], title="只改标题").json()["roster_size"] == 3
+    assert _patch(client, auth, sess["id"], status="closed").json()["roster_size"] == 3
+
+
+def test_patch_roster_size_zero_is_allowed_and_not_treated_as_missing(
+    client: TestClient, auth: dict
+) -> None:
+    """0 是合法值(明确声明"应到 0")。必须与『没传』区分开 —— 用 `if x:` 判断会把 0 当成没传。"""
+    for i in range(3):
+        client.post("/api/members", headers=auth, json={"student_no": f"Z{i}", "name": "z"})
+    sess = _make_session(client, auth)
+    assert sess["roster_size"] == 3
+    r = _patch(client, auth, sess["id"], roster_size=0)
+    assert r.status_code == 200 and r.json()["roster_size"] == 0
+
+
+# "3" / 3.0 / True / False 在非 strict 下会被悄悄转成整数(实测),是 strict 的独立价值,需逐一覆盖:
+# 只测 True 时,把 strict 去掉的变异仅靠一个输入被抓住,另外三类的回退完全无保护
+@pytest.mark.parametrize("bad", [-1, 2_147_483_648, "x", "3", 1.5, 3.0, None, True, False])
+def test_patch_roster_size_validated(client: TestClient, auth: dict, bad) -> None:
+    """负数 / 超 int4 / 非整数 / 布尔 → 422;显式 null 也拒绝(不能把它当成"清除")。"""
+    sess = _make_session(client, auth)
+    r = _patch(client, auth, sess["id"], roster_size=bad)
+    assert r.status_code == 422, f"roster_size={bad!r} → {r.status_code}"
+    assert client.get(f"/api/sessions/{sess['id']}", headers=auth).json()["roster_size"] == 0
+
+
+def test_patch_roster_size_unknown_session_404(client: TestClient, auth: dict) -> None:
+    assert _patch(client, auth, 999999, roster_size=5).status_code == 404
+
+
+def test_create_with_explicit_roster_size_overrides_default(client: TestClient, auth: dict) -> None:
+    for i in range(3):
+        client.post("/api/members", headers=auth, json={"student_no": f"C{i}", "name": "c"})
+    assert _make_session(client, auth, "默认")["roster_size"] == 3  # 不传:取活跃成员数(既有行为)
+    assert _make_session(client, auth, "显式", roster_size=40)["roster_size"] == 40
+    assert _make_session(client, auth, "显式零", roster_size=0)["roster_size"] == 0
+
+
+@pytest.mark.parametrize("bad", [-1, 2_147_483_648, "x", "3", 3.0, True])
+def test_create_roster_size_validated(client: TestClient, auth: dict, bad) -> None:
+    r = client.post("/api/sessions", headers=auth, json={"title": "t", "roster_size": bad})
+    assert r.status_code == 422
+
+
+def test_patching_one_session_does_not_affect_others(client: TestClient, auth: dict) -> None:
+    for i in range(5):
+        client.post("/api/members", headers=auth, json={"student_no": f"O{i}", "name": "o"})
+    a, b = _make_session(client, auth, "A"), _make_session(client, auth, "B")
+    _patch(client, auth, a["id"], roster_size=99)
+    assert _rate_of(client, auth, b["id"])["roster_size"] == 5
+    assert _rate_of(client, auth, a["id"])["roster_size"] == 99
+
+
+def test_can_fix_roster_size_of_session_that_has_draws(client: TestClient, auth: dict) -> None:
+    """有抽签记录的场次既删不掉(RESTRICT)也不能重建 —— 此前它的 roster_size 一旦错就永远错。"""
+    client.post("/api/members", headers=auth, json={"student_no": "D1", "name": "d1"})
+    sess = _make_session(client, auth, "已抽签")
+    client.post("/api/public/checkins", json={"code": sess["code"], "student_no": "D1"})
+    assert (
+        client.post(f"/api/sessions/{sess['id']}/draws", headers=auth, json={"n": 1}).status_code
+        == 201
+    )
+    assert client.delete(f"/api/sessions/{sess['id']}", headers=auth).status_code == 409  # 删不掉
+    assert _patch(client, auth, sess["id"], roster_size=10).status_code == 200  # 但可以修正
+    assert _rate_of(client, auth, sess["id"])["rate"] == pytest.approx(0.1)
+
+
+def test_patching_roster_size_does_not_need_or_break_code_cache(
+    client: TestClient, auth: dict
+) -> None:
+    """缓存里只有 id/title/status。改 roster_size 不应影响公开签到,也不必为它失效缓存。"""
+    client.post("/api/members", headers=auth, json={"student_no": "Q1", "name": "q1"})
+    sess = _make_session(client, auth)
+    assert client.get(f"/api/public/sessions/{sess['code']}").status_code == 200  # 写入缓存
+    _patch(client, auth, sess["id"], roster_size=7)
+    r = client.post("/api/public/checkins", json={"code": sess["code"], "student_no": "Q1"})
+    assert r.status_code == 200 and r.json()["status"] == "ok"
