@@ -3,10 +3,23 @@ import type { SessionRateRow } from '@/api/dashboard'
 import { escapeHtml } from './html'
 
 /**
- * 签到率展示:null → "—"(应到人数为 0,无意义);>100%(创建场次后才新增成员并签到)如实显示、不截断。
+ * 签到率的百分数(保留一位小数)。图上的柱高/标签、表格、tooltip 必须全部走这一个函数。
+ *
+ * 为什么必须统一:此前图用 `Math.round(r*1000)/10`、表格与 tooltip 用 `(r*100).toFixed(1)`。
+ * 23/80=0.2875:`0.2875*100` 在浮点里是 28.749999999999996,toFixed 得 28.7;
+ * 而 `0.2875*1000` 恰为 287.5,Math.round 得 28.8 —— 同一场次图上 28.8%、表里 28.7%。
+ * (遍历 roster 1..400 × 签到 0..2×roster 共 160800 组,37 组不一致。)
+ * 取整一律用「先 ×1000 再 Math.round」:这是更接近"四舍五入到一位小数"的直觉结果。
+ */
+export function ratePercent(rate: number): number {
+  return Math.round(rate * 1000) / 10
+}
+
+/**
+ * 签到率展示:null → "—"(应到人数为 0,无意义);>100% 如实显示、不截断。
  */
 export function formatRate(r: Pick<SessionRateRow, 'rate'>): string {
-  return r.rate === null ? '—' : `${(r.rate * 100).toFixed(1)}%`
+  return r.rate === null ? '—' : `${ratePercent(r.rate).toFixed(1)}%`
 }
 
 /**

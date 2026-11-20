@@ -8,7 +8,8 @@ import {
   type SessionRateRow,
 } from '@/api/dashboard'
 import { apiErrorDetail } from '@/api/errors'
-import { formatRate, sessionRateTooltip } from '@/utils/tooltip'
+import { rosterHint } from '@/utils/roster'
+import { formatRate, ratePercent, sessionRateTooltip } from '@/utils/tooltip'
 import AppLayout from '@/components/AppLayout.vue'
 import EChart from '@/components/EChart.vue'
 
@@ -77,8 +78,8 @@ const ratesOption = computed(() => ({
         r.rate === null
           ? null
           : {
-              value: Math.round(r.rate * 1000) / 10,
-              // 超过 100% 说明分子大于应到人数,用红色醒目标出而不是悄悄截断
+              value: ratePercent(r.rate),
+              // 超过 100% 说明签到人数大于应到人数(应到人数可能偏小),用红色标出而不是悄悄截断
               itemStyle: { color: r.rate > 1 ? '#dc2626' : '#16a34a' },
             },
       ),
@@ -106,15 +107,16 @@ onMounted(load)
     </div>
 
     <p v-if="error" class="mt-4 rounded-md bg-red-50 p-3 text-sm text-red-700" role="alert">
-      {{ error }}
+      {{ error }}{{ leaderboard.length || rates.length ? '(以下显示的是上次加载的数据)' : '' }}
       <button class="ml-2 underline" @click="load">重试</button>
     </p>
 
-    <p v-else-if="loading && !leaderboard.length && !rates.length" class="mt-6 text-gray-400">
+    <p v-if="loading && !leaderboard.length && !rates.length && !error" class="mt-6 text-gray-400">
       加载中…
     </p>
 
-    <template v-else>
+    <!-- 错误条与数据并存:刷新失败时保留已加载的旧数据,而不是整页替换成一条错误 -->
+    <template v-if="!loading || leaderboard.length || rates.length || error">
       <section class="mt-6 rounded-lg border border-gray-200 bg-white p-5">
         <h2 class="font-semibold">签到排行(前 10)</h2>
         <p class="mt-1 text-xs text-gray-500">
@@ -132,10 +134,11 @@ onMounted(load)
         <h2 class="font-semibold">每场签到率(最近 10 场)</h2>
         <p class="mt-1 text-xs text-gray-500">
           签到率 = 签到人数 ÷
-          场次创建时的应到人数。应到人数在创建时固定,之后成员增删不会改变历史场次的签到率。
+          场次的应到人数。应到人数默认取场次创建时的活跃成员数(之后成员增删不会改变历史场次),
+          若创建时名册未导入完整,可在场次详情页修正。
         </p>
         <p v-if="hasOverflow" class="mt-2 rounded bg-red-50 px-3 py-2 text-xs text-red-700">
-          红色柱:签到人数超过创建时的应到人数(创建场次后才新增了成员并签到),按实际值显示,未截断。
+          红色柱:签到人数超过应到人数,说明应到人数可能偏小(常见于先建场次、后导入名册),按实际值显示,未截断。请在对应场次详情页修正应到人数。
         </p>
         <p v-if="!rates.length" class="py-10 text-center text-gray-400">还没有任何场次</p>
         <template v-else>
@@ -160,7 +163,17 @@ onMounted(load)
                   </RouterLink>
                 </td>
                 <td class="py-2 text-right">{{ r.checked_in }}</td>
-                <td class="py-2 text-right">{{ r.roster_size }}</td>
+                <td class="py-2 text-right">
+                  {{ r.roster_size }}
+                  <!-- 应到为 0 / 超员时给出提示并指向修正入口,而不是只标红 -->
+                  <RouterLink
+                    v-if="rosterHint(r)"
+                    :to="`/sessions/${r.session_id}`"
+                    :title="rosterHint(r)?.text"
+                    class="ml-1 text-xs text-amber-600 hover:underline"
+                    >修正</RouterLink
+                  >
+                </td>
                 <td
                   class="py-2 text-right font-medium"
                   :class="r.rate !== null && r.rate > 1 ? 'text-red-600' : ''"
