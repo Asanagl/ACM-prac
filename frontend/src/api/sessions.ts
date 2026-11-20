@@ -7,6 +7,8 @@ export interface SessionItem {
   status: 'open' | 'closed'
   scheduled_at: string | null
   created_at: string
+  /** 应到人数:管理员可修正的声明值,默认取创建时刻的活跃成员数 */
+  roster_size: number
   checkin_count: number
 }
 
@@ -35,7 +37,11 @@ export function listSessions(params: { page?: number; size?: number }) {
   return http.get<SessionPage>('/sessions', { params })
 }
 
-export function createSession(payload: { title: string; scheduled_at?: string | null }) {
+export function createSession(payload: {
+  title: string
+  scheduled_at?: string | null
+  roster_size?: number
+}) {
   return http.post<SessionItem>('/sessions', payload)
 }
 
@@ -43,7 +49,10 @@ export function getSession(id: number) {
   return http.get<SessionItem>(`/sessions/${id}`)
 }
 
-export function patchSession(id: number, payload: { title?: string; status?: 'open' | 'closed' }) {
+export function patchSession(
+  id: number,
+  payload: { title?: string; status?: 'open' | 'closed'; roster_size?: number },
+) {
   return http.patch<SessionItem>(`/sessions/${id}`, payload)
 }
 

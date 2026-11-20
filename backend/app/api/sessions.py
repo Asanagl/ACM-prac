@@ -30,6 +30,7 @@ def _to_out(sess, count: int) -> SessionOut:
         status=sess.status,
         scheduled_at=sess.scheduled_at,
         created_at=sess.created_at,
+        roster_size=sess.roster_size,
         checkin_count=count,
     )
 

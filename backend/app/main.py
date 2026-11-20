@@ -3,6 +3,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.auth import router as auth_router
+from app.api.dashboard import router as dashboard_router
 from app.api.draws import router as draws_router
 from app.api.members import router as members_router
 from app.api.public import router as public_router
@@ -39,6 +40,7 @@ def create_app() -> FastAPI:
     app.include_router(members_router)
     app.include_router(sessions_router)
     app.include_router(draws_router)
+    app.include_router(dashboard_router)
     app.include_router(public_router)
 
     return app

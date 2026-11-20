@@ -121,3 +121,55 @@ def test_public_session_reflects_patch_immediately(client: TestClient, auth: dic
 def test_public_session_invalid_code_404(client: TestClient) -> None:
     resp = client.get("/api/public/sessions/NOSUCHCODE")
     assert resp.status_code == 404
+
+
+# ---------- roster_size:创建时固化应到人数(Phase 5 口径决策) ----------
+
+
+def _member(client: TestClient, auth: dict, no: str) -> int:
+    return client.post("/api/members", headers=auth, json={"student_no": no, "name": no}).json()[
+        "id"
+    ]
+
+
+def test_roster_size_is_frozen_at_creation(client: TestClient, auth: dict) -> None:
+    """创建时刻的活跃成员数被固化;之后成员增删都不得改变它。"""
+    ids = [_member(client, auth, f"RS{i}") for i in range(4)]
+    sess = client.post("/api/sessions", headers=auth, json={"title": "固化"}).json()
+    assert sess["roster_size"] == 4
+
+    # 事后软删 2 人、新增 3 人:历史场次的应到人数必须不变
+    for mid in ids[:2]:
+        client.delete(f"/api/members/{mid}", headers=auth)
+    for i in range(10, 13):
+        _member(client, auth, f"RS{i}")
+    again = client.get(f"/api/sessions/{sess['id']}", headers=auth).json()
+    assert again["roster_size"] == 4, "应到人数应在创建时固化,不得随成员增删而变"
+
+
+def test_roster_size_counts_only_active_members(client: TestClient, auth: dict) -> None:
+    ids = [_member(client, auth, f"AC{i}") for i in range(5)]
+    for mid in ids[:2]:
+        client.delete(f"/api/members/{mid}", headers=auth)  # 软删的不算应到
+    assert (
+        client.post("/api/sessions", headers=auth, json={"title": "t"}).json()["roster_size"] == 3
+    )
+
+
+def test_roster_size_zero_when_no_members(client: TestClient, auth: dict) -> None:
+    assert (
+        client.post("/api/sessions", headers=auth, json={"title": "空名册"}).json()["roster_size"]
+        == 0
+    )
+
+
+def test_roster_size_not_changed_by_patch_or_regenerate(client: TestClient, auth: dict) -> None:
+    for i in range(3):
+        _member(client, auth, f"PT{i}")
+    sess = client.post("/api/sessions", headers=auth, json={"title": "t"}).json()
+    _member(client, auth, "PT99")  # 创建后新增
+    patched = client.patch(
+        f"/api/sessions/{sess['id']}", headers=auth, json={"title": "改名", "status": "closed"}
+    ).json()
+    regen = client.post(f"/api/sessions/{sess['id']}/code:regenerate", headers=auth).json()
+    assert patched["roster_size"] == regen["roster_size"] == 3

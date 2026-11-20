@@ -13,6 +13,7 @@ import {
 } from '@/api/sessions'
 import AppLayout from '@/components/AppLayout.vue'
 import DrawPanel from '@/components/DrawPanel.vue'
+import { parseRosterInput } from '@/utils/roster'
 
 const route = useRoute()
 const sessionId = Number(route.params.id)
@@ -41,6 +42,7 @@ async function fetchAll() {
       listCheckins(sessionId, { page: page.value, size }),
     ])
     sess.value = s.data
+    if (!rosterBusy.value) rosterInput.value = String(s.data.roster_size)
     checkins.value = c.data.items
     total.value = c.data.total
   } catch (e) {
@@ -83,6 +85,32 @@ async function onRegenerate() {
   }
 }
 
+// 应到人数:管理员可修正的声明值(默认取创建时刻的活跃成员数,在真实流程里常常不对,见 utils/roster.ts)
+const rosterInput = ref('')
+const rosterBusy = ref(false)
+
+async function onSaveRoster() {
+  if (!sess.value || rosterBusy.value) return
+  const n = parseRosterInput(rosterInput.value)
+  if (n === null) {
+    error.value = '应到人数必须是 0 到 2147483647 之间的整数'
+    return
+  }
+  rosterBusy.value = true
+  error.value = ''
+  okMsg.value = ''
+  try {
+    const { data } = await patchSession(sessionId, { roster_size: n })
+    sess.value = data
+    rosterInput.value = String(data.roster_size)
+    okMsg.value = `应到人数已修正为 ${data.roster_size}`
+  } catch (e) {
+    error.value = apiErrorDetail(e, '修正应到人数失败')
+  } finally {
+    rosterBusy.value = false
+  }
+}
+
 async function onCopyCode() {
   if (!sess.value) return
   try {
@@ -102,7 +130,9 @@ onMounted(fetchAll)
 
 <template>
   <AppLayout>
-    <RouterLink to="/sessions" class="text-sm text-gray-500 hover:text-blue-600">← 返回场次列表</RouterLink>
+    <RouterLink to="/sessions" class="text-sm text-gray-500 hover:text-blue-600"
+      >← 返回场次列表</RouterLink
+    >
 
     <p v-if="okMsg" class="mt-3 rounded-md bg-green-50 p-2 text-sm text-green-700">{{ okMsg }}</p>
     <p v-if="error" class="mt-3 rounded-md bg-red-50 p-2 text-sm text-red-700">{{ error }}</p>
@@ -117,7 +147,9 @@ onMounted(fetchAll)
           </p>
           <span
             class="mt-2 inline-block rounded-full px-2.5 py-0.5 text-xs font-medium"
-            :class="sess.status === 'open' ? 'bg-green-100 text-green-700' : 'bg-gray-200 text-gray-600'"
+            :class="
+              sess.status === 'open' ? 'bg-green-100 text-green-700' : 'bg-gray-200 text-gray-600'
+            "
           >
             {{ sess.status === 'open' ? '签到中' : '已关闭' }}
           </span>
@@ -136,7 +168,11 @@ onMounted(fetchAll)
             </button>
             <button
               class="rounded border px-2.5 py-1 text-xs"
-              :class="sess.status === 'open' ? 'text-amber-600 hover:bg-amber-50' : 'text-green-600 hover:bg-green-50'"
+              :class="
+                sess.status === 'open'
+                  ? 'text-amber-600 hover:bg-amber-50'
+                  : 'text-green-600 hover:bg-green-50'
+              "
               @click="onToggleStatus"
             >
               {{ sess.status === 'open' ? '停止签到' : '开启签到' }}
@@ -152,12 +188,47 @@ onMounted(fetchAll)
       </div>
     </section>
 
+    <!-- 应到人数:签到率的分母。默认取创建时刻的活跃成员数,但"先建场次、再导入名册"时会偏小甚至为 0,
+         所以必须允许管理员修正;已有抽签记录的场次不能删除重建,更需要这个出口 -->
+    <section v-if="sess" class="mt-6 rounded-lg border border-gray-200 bg-white p-6">
+      <h2 class="text-lg font-semibold">应到人数</h2>
+      <p class="mt-1 text-sm text-gray-500">
+        看板的「签到率」= 签到人数 ÷ 应到人数。默认取场次创建时的活跃成员数;如果当时名册还没导入完整
+        (或毕业/退出的成员尚未删除),这个数可能不准,请在此修正。当前已签到 <b>{{ total }}</b> 人。
+      </p>
+      <form class="mt-3 flex flex-wrap items-center gap-3" @submit.prevent="onSaveRoster">
+        <label class="text-sm text-gray-700" for="roster-size">应到</label>
+        <input
+          id="roster-size"
+          v-model="rosterInput"
+          inputmode="numeric"
+          class="w-28 rounded-md border border-gray-300 px-3 py-1.5 text-sm focus:border-blue-500 focus:outline-none"
+        />
+        <button
+          type="submit"
+          :disabled="rosterBusy"
+          class="rounded-md bg-gray-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-gray-700 disabled:opacity-50"
+        >
+          {{ rosterBusy ? '保存中…' : '保存' }}
+        </button>
+        <span v-if="sess.roster_size === 0" class="text-sm text-amber-600">
+          当前为 0:创建时名册为空,看板无法计算签到率
+        </span>
+        <span v-else-if="total > sess.roster_size" class="text-sm text-amber-600">
+          已签到人数超过应到人数,应到人数可能偏小
+        </span>
+      </form>
+    </section>
+
     <!-- 抽签:独立卡片,池 = 本场次已签到名单;签到总数变化时随 props 更新前置校验 -->
     <DrawPanel v-if="sess" :session-id="sessionId" :checkin-total="total" />
 
     <div class="mt-6 flex items-center justify-between">
       <h2 class="font-semibold">签到名单({{ total }} 人)</h2>
-      <button class="rounded border px-3 py-1 text-sm text-gray-600 hover:bg-gray-50" @click="fetchAll">
+      <button
+        class="rounded border px-3 py-1 text-sm text-gray-600 hover:bg-gray-50"
+        @click="fetchAll"
+      >
         刷新
       </button>
     </div>
@@ -190,8 +261,15 @@ onMounted(fetchAll)
       </table>
     </div>
 
-    <div v-if="totalPages > 1" class="mt-3 flex items-center justify-end gap-2 text-sm text-gray-500">
-      <button class="rounded border px-2 py-1 disabled:opacity-40" :disabled="page <= 1" @click="goPage(page - 1)">
+    <div
+      v-if="totalPages > 1"
+      class="mt-3 flex items-center justify-end gap-2 text-sm text-gray-500"
+    >
+      <button
+        class="rounded border px-2 py-1 disabled:opacity-40"
+        :disabled="page <= 1"
+        @click="goPage(page - 1)"
+      >
         上一页
       </button>
       <span>{{ page }} / {{ totalPages }}</span>
