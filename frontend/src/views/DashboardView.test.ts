@@ -25,6 +25,12 @@ vi.mock('@/components/EChart.vue', () => ({
 vi.mock('@/components/AppLayout.vue', () => ({
   default: { name: 'AppLayout', template: '<div><slot /></div>' },
 }))
+// 「正在进行的签到」卡片自带请求与轮询,有自己的测试(OngoingSessionsCard.test.ts)。
+// 这里必须 mock 掉:否则它会发真实请求,且卡片自己的「加载中…」文案会污染本文件对
+// 看板主体「加载中」的断言(此前就因同类原因出过一次断言被无关文字满足的问题)。
+vi.mock('@/components/OngoingSessionsCard.vue', () => ({
+  default: { name: 'OngoingSessionsCard', template: '<div data-test="ongoing-stub" />' },
+}))
 
 import DashboardView from './DashboardView.vue'
 

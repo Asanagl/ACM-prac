@@ -33,7 +33,12 @@ export interface CheckinPage {
   size: number
 }
 
-export function listSessions(params: { page?: number; size?: number }) {
+export function listSessions(params: {
+  page?: number
+  size?: number
+  /** 只看某一状态;看板「正在进行的签到」用 'open'。不传返回全部 */
+  status?: 'open' | 'closed'
+}) {
   return http.get<SessionPage>('/sessions', { params })
 }
 
