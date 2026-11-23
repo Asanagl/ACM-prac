@@ -240,3 +240,54 @@ describe('轮询接入', () => {
     expect(w.find('[data-test="ongoing-progress"]').text()).toBe('4 / 5')
   })
 })
+
+describe('审阅 PR #14 补强', () => {
+  it('【F1 版本错配】后端未升级、忽略 status 参数时:混入的已关闭场次不显示,计数按进行中算', async () => {
+    // 旧后端对未知查询参数一律忽略,会把全部场次(含 closed)原样返回
+    listSessions.mockResolvedValue(
+      page(
+        [
+          sess({ id: 1, title: '进行中A', status: 'open' }),
+          sess({ id: 2, title: '早已关闭', status: 'closed' }),
+          sess({ id: 3, title: '进行中B', status: 'open' }),
+        ],
+        3,
+      ),
+    )
+    const w = mountCard()
+    await flushPromises()
+    expect(w.text()).not.toContain('早已关闭')
+    expect(w.findAll('[data-test="ongoing-row"]').length).toBe(2)
+    expect(w.find('[data-test="ongoing-count"]').text()).toBe('2')
+    expect(w.find('[data-test="ongoing-more"]').exists()).toBe(false)
+  })
+
+  it('【F1】全是已关闭场次(旧后端):显示空态而不是一屏"正在进行"', async () => {
+    listSessions.mockResolvedValue(page([sess({ status: 'closed' })], 1))
+    const w = mountCard()
+    await flushPromises()
+    expect(w.find('[data-test="ongoing-empty"]').exists()).toBe(true)
+    expect(w.find('[data-test="ongoing-count"]').exists()).toBe(false)
+  })
+
+  it('【F2】首次请求失败后"加载中…"必须消失(错误条与加载中不并存)', async () => {
+    listSessions.mockRejectedValue(new Error('network'))
+    const w = mountCard()
+    await flushPromises()
+    expect(w.find('[data-test="ongoing-loading"]').exists()).toBe(false)
+  })
+
+  it('【F2】首次失败时不说"以下显示的是上次加载的数据"(根本没有上次的数据)', async () => {
+    listSessions.mockRejectedValue(new Error('network'))
+    const w = mountCard()
+    await flushPromises()
+    expect(w.find('[data-test="ongoing-error"]').text()).not.toContain('上次加载的数据')
+  })
+
+  it('【F2】total 小于已显示条数(两次查询之间有场次被关闭):不出现"还有 -N 个"', async () => {
+    listSessions.mockResolvedValue(page([sess({ id: 1 }), sess({ id: 2 })], 1))
+    const w = mountCard()
+    await flushPromises()
+    expect(w.find('[data-test="ongoing-more"]').exists()).toBe(false)
+  })
+})

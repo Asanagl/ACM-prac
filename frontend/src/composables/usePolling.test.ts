@@ -164,3 +164,27 @@ describe('usePolling', () => {
     release()
   })
 })
+
+describe('usePolling:审阅 PR #14 补强', () => {
+  it('【F2】重新可见时若上一次请求仍在途,不再叠加一次', async () => {
+    let release: () => void = () => {}
+    const task = vi.fn(() => new Promise<void>((r) => (release = r)))
+    host(task)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(task).toHaveBeenCalledTimes(1) // 在途
+    setHidden(true)
+    setHidden(false) // 切走又切回,此时第一次请求仍未返回
+    await vi.advanceTimersByTimeAsync(0)
+    expect(task).toHaveBeenCalledTimes(1)
+    release()
+  })
+
+  it('【F2】手动 refresh 不受页面可见性限制(用户点了就该执行)', async () => {
+    const task = vi.fn().mockResolvedValue(undefined)
+    const { refresh } = host(task)
+    await vi.advanceTimersByTimeAsync(0)
+    setHidden(true)
+    await refresh()
+    expect(task).toHaveBeenCalledTimes(2)
+  })
+})

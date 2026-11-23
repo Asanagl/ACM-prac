@@ -26,8 +26,12 @@ async function load() {
   try {
     // size 取上限 100:同时进行的场次通常个位数;超出时用 total 提示,而不是悄悄少显示
     const { data } = await listSessions({ status: 'open', size: 100 })
-    sessions.value = data.items
-    total.value = data.total
+    // 防版本错配:旧后端不认识 status 参数时会静默忽略并返回全部场次,新前端若照单全收,
+    // 已关闭的场次会被标成"正在进行"并附"忘记关闭"警告。这里再核对一次 status;
+    // 发现混入时无法知道真实的进行中总数,只能按已过滤出的条数计
+    const open = data.items.filter((s) => s.status === 'open')
+    sessions.value = open
+    total.value = open.length === data.items.length ? data.total : open.length
     error.value = ''
     now.value = Date.now()
   } catch (e) {
