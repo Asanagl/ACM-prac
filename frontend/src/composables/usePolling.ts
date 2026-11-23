@@ -11,6 +11,10 @@ import { onBeforeUnmount, onMounted } from 'vue'
  * 3. **卸载即停**:清定时器、摘监听,且卸载后不再发起新请求
  *
  * task 自己负责处理错误并更新界面状态;这里吞掉异常只是为了不让一次失败中断后续轮询。
+ *
+ * ⚠ 隐含前提:task 必须最终 settle。`inFlight` 只在 task 返回后复位,若 task 的 Promise 永不 settle,
+ * 轮询会永久停止且无任何提示。当前由 `api/http.ts` 的 axios `timeout: 10000` 保证请求最迟 10 秒
+ * 失败返回;如果有人去掉那个超时,这里的"不叠加"守卫就会变成死锁点。
  */
 export function usePolling(task: () => Promise<unknown>, intervalMs: number) {
   let timer: number | undefined
