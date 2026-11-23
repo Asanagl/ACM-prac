@@ -12,6 +12,7 @@ import { rosterHint } from '@/utils/roster'
 import { formatRate, ratePercent, sessionRateTooltip } from '@/utils/tooltip'
 import AppLayout from '@/components/AppLayout.vue'
 import EChart from '@/components/EChart.vue'
+import OngoingSessionsCard from '@/components/OngoingSessionsCard.vue'
 
 const leaderboard = ref<LeaderboardRow[]>([])
 const rates = ref<SessionRateRow[]>([])
@@ -105,6 +106,10 @@ onMounted(load)
         {{ loading ? '加载中…' : '刷新' }}
       </button>
     </div>
+
+    <!-- 正在进行的签到:回答"现在"的问题,放在历史统计之前;自带请求与轮询,
+         且在下面 loading/error 区块之外,失败互不牵连 -->
+    <OngoingSessionsCard />
 
     <p v-if="error" class="mt-4 rounded-md bg-red-50 p-3 text-sm text-red-700" role="alert">
       {{ error }}{{ leaderboard.length || rates.length ? '(以下显示的是上次加载的数据)' : '' }}

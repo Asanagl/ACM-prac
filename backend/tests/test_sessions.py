@@ -173,3 +173,106 @@ def test_roster_size_not_changed_by_patch_or_regenerate(client: TestClient, auth
     ).json()
     regen = client.post(f"/api/sessions/{sess['id']}/code:regenerate", headers=auth).json()
     assert patched["roster_size"] == regen["roster_size"] == 3
+
+
+# ---------- status 过滤(看板「正在进行的签到」,issue #13) ----------
+# 为什么在后端过滤而不是前端拉最近 N 个再自己筛 open:忘记关闭的老场次一旦掉出最新 N 个
+# 就会从看板悄悄消失,且没有任何报错。后端过滤让结果永远正确。
+
+
+def _mixed(client: TestClient, auth: dict, n_open: int, n_closed: int) -> tuple[list, list]:
+    """造 n_open 个 open、n_closed 个 closed 场次,穿插创建(排序不能碰巧让过滤看起来对)。"""
+    opens, closeds = [], []
+    for i in range(max(n_open, n_closed)):
+        if i < n_closed:
+            s = _create_session(client, auth, title=f"closed-{i}")
+            client.patch(f"/api/sessions/{s['id']}", headers=auth, json={"status": "closed"})
+            closeds.append(s["id"])
+        if i < n_open:
+            opens.append(_create_session(client, auth, title=f"open-{i}")["id"])
+    return opens, closeds
+
+
+def _list(client: TestClient, auth: dict, **params):
+    return client.get("/api/sessions", headers=auth, params=params)
+
+
+def test_status_open_returns_only_open(client: TestClient, auth: dict) -> None:
+    opens, _closeds = _mixed(client, auth, n_open=3, n_closed=3)
+    body = _list(client, auth, status="open").json()
+    assert {i["id"] for i in body["items"]} == set(opens)
+    assert all(i["status"] == "open" for i in body["items"])
+    assert body["total"] == 3
+
+
+def test_status_closed_returns_only_closed(client: TestClient, auth: dict) -> None:
+    _opens, closeds = _mixed(client, auth, n_open=2, n_closed=4)
+    body = _list(client, auth, status="closed").json()
+    assert {i["id"] for i in body["items"]} == set(closeds)
+    assert body["total"] == 4
+
+
+def test_no_status_param_still_returns_everything(client: TestClient, auth: dict) -> None:
+    """既有行为不变:不传 status 返回全部。"""
+    _mixed(client, auth, n_open=2, n_closed=3)
+    body = _list(client, auth).json()
+    assert body["total"] == 5 and len(body["items"]) == 5
+
+
+def test_total_counts_filtered_rows_not_all_rows(client: TestClient, auth: dict) -> None:
+    """【最易漏】total 必须按过滤后计数。若 total 仍是全表计数,前端会算出错误的页数。"""
+    _mixed(client, auth, n_open=2, n_closed=7)
+    body = _list(client, auth, status="open").json()
+    assert body["total"] == 2, f"total 应为过滤后的 2,实际 {body['total']}(疑似按全表 9 计数)"
+
+
+def test_pagination_applies_after_filter(client: TestClient, auth: dict) -> None:
+    opens, _ = _mixed(client, auth, n_open=5, n_closed=5)
+    p1 = _list(client, auth, status="open", page=1, size=2).json()
+    p2 = _list(client, auth, status="open", page=2, size=2).json()
+    p3 = _list(client, auth, status="open", page=3, size=2).json()
+    assert p1["total"] == p2["total"] == p3["total"] == 5
+    assert (len(p1["items"]), len(p2["items"]), len(p3["items"])) == (2, 2, 1)  # 尾页只剩 1 个
+    seen = [i["id"] for p in (p1, p2, p3) for i in p["items"]]
+    assert sorted(seen) == sorted(opens)  # 三页拼起来恰好是全部 open,无遗漏无重复
+    assert all(i["status"] == "open" for p in (p1, p2, p3) for i in p["items"])
+
+
+def test_status_filter_newest_first(client: TestClient, auth: dict) -> None:
+    opens, _ = _mixed(client, auth, n_open=3, n_closed=2)
+    ids = [i["id"] for i in _list(client, auth, status="open").json()["items"]]
+    assert ids == sorted(opens, reverse=True)  # 新的在前,与不过滤时一致
+
+
+def test_status_filter_no_match_is_empty_not_404(client: TestClient, auth: dict) -> None:
+    _mixed(client, auth, n_open=0, n_closed=2)
+    r = _list(client, auth, status="open")
+    assert r.status_code == 200
+    assert r.json()["items"] == [] and r.json()["total"] == 0
+
+
+def test_old_open_session_is_not_dropped_by_pagination(client: TestClient, auth: dict) -> None:
+    """【为什么必须后端过滤】最老的 open 场次被 5 个更新的 closed 场次"顶出"第一页。
+    前端「拉最近 N 个再自己筛」会在 N 小于它的位置时漏掉它;后端过滤则必然返回。"""
+    old_open = _create_session(client, auth, title="忘记关的老场次")["id"]
+    for i in range(5):
+        s = _create_session(client, auth, title=f"新-{i}")
+        client.patch(f"/api/sessions/{s['id']}", headers=auth, json={"status": "closed"})
+    unfiltered_first_page = _list(client, auth, page=1, size=3).json()["items"]
+    assert old_open not in [i["id"] for i in unfiltered_first_page]  # 不过滤时它确实被顶出去了
+    filtered = _list(client, auth, status="open", page=1, size=3).json()["items"]
+    assert [i["id"] for i in filtered] == [old_open]
+
+
+@pytest.mark.parametrize("bad", ["banana", "", "OPEN", "Open", "open ", "open,closed", "1"])
+def test_status_invalid_is_422(client: TestClient, auth: dict, bad: str) -> None:
+    assert _list(client, auth, status=bad).status_code == 422
+
+
+def test_status_filter_reflects_status_changes_immediately(client: TestClient, auth: dict) -> None:
+    sid = _create_session(client, auth)["id"]
+    assert _list(client, auth, status="open").json()["total"] == 1
+    client.patch(f"/api/sessions/{sid}", headers=auth, json={"status": "closed"})
+    assert _list(client, auth, status="open").json()["total"] == 0
+    client.patch(f"/api/sessions/{sid}", headers=auth, json={"status": "open"})
+    assert _list(client, auth, status="open").json()["total"] == 1

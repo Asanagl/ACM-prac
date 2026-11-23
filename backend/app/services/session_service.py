@@ -92,17 +92,26 @@ def checkin_count(db: OrmSession, session_id: int) -> int:
 
 
 def list_sessions(
-    db: OrmSession, page: int, size: int
+    db: OrmSession, page: int, size: int, status_filter: str | None = None
 ) -> tuple[list[tuple[SessionModel, int]], int]:
+    """场次列表(新的在前)。status_filter 为 None 时不过滤(既有行为)。
+
+    过滤条件在 total 计数与主查询里用【同一个】条件列表,而不是各写一遍:
+    若两处各自写条件,漏改任何一处都会让 total 与实际行数对不上,前端据此算出错误的页数。
+    """
+    conditions = [SessionModel.status == status_filter] if status_filter is not None else []
     count_sub = (
         select(func.count(Checkin.id))
         .where(Checkin.session_id == SessionModel.id)
         .correlate(SessionModel)
         .scalar_subquery()
     )
-    total = db.execute(select(func.count()).select_from(SessionModel)).scalar_one()
+    total = db.execute(
+        select(func.count()).select_from(SessionModel).where(*conditions)
+    ).scalar_one()
     rows = db.execute(
         select(SessionModel, count_sub)
+        .where(*conditions)
         .order_by(SessionModel.created_at.desc(), SessionModel.id.desc())
         .offset((page - 1) * size)
         .limit(size)

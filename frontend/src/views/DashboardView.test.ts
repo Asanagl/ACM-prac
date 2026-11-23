@@ -25,6 +25,12 @@ vi.mock('@/components/EChart.vue', () => ({
 vi.mock('@/components/AppLayout.vue', () => ({
   default: { name: 'AppLayout', template: '<div><slot /></div>' },
 }))
+// 「正在进行的签到」卡片自带请求与轮询,有自己的测试(OngoingSessionsCard.test.ts)。
+// 这里必须 mock 掉:否则它会发真实请求,且卡片自己的「加载中…」文案会污染本文件对
+// 看板主体「加载中」的断言(此前就因同类原因出过一次断言被无关文字满足的问题)。
+vi.mock('@/components/OngoingSessionsCard.vue', () => ({
+  default: { name: 'OngoingSessionsCard', template: '<div data-test="ongoing-stub" />' },
+}))
 
 import DashboardView from './DashboardView.vue'
 
@@ -139,5 +145,47 @@ describe('DashboardView 状态流转', () => {
     expect(byTitle('正常').text()).not.toContain('修正')
     expect(byTitle('空名册').text()).toContain('修正')
     expect(byTitle('超员').text()).toContain('修正')
+  })
+})
+
+describe('DashboardView 与「正在进行的签到」卡片的集成', () => {
+  // 卡片本身有独立的 17 个组件测试;这里在把它 mock 成桩的前提下,只验证【集成】:
+  // 此前删掉 DashboardView 里的卡片,全部测试仍是绿的,挂载这件事完全没有测试守着。
+  it('看板挂载了卡片', async () => {
+    ok()
+    const w = mountView()
+    await flushPromises()
+    expect(w.find('[data-test="ongoing-stub"]').exists()).toBe(true)
+  })
+
+  it('卡片位于两张统计图之前(回答"现在"的问题应在历史统计之上)', async () => {
+    ok()
+    const w = mountView()
+    await flushPromises()
+    const html = w.html()
+    const ongoing = html.indexOf('data-test="ongoing-stub"')
+    const firstChart = html.indexOf('data-test="echart"')
+    expect(ongoing).toBeGreaterThanOrEqual(0)
+    expect(firstChart).toBeGreaterThan(ongoing)
+  })
+
+  it('【失败互不牵连】看板统计加载失败时,卡片仍然渲染', async () => {
+    fail()
+    const w = mountView()
+    await flushPromises()
+    expect(w.find('[role="alert"]').exists()).toBe(true) // 统计部分确实失败了
+    expect(w.find('[data-test="ongoing-stub"]').exists()).toBe(true) // 卡片不受影响
+  })
+
+  it('统计还在首次加载中时,卡片已经渲染(不被"加载中…"的区块吞掉)', async () => {
+    let release: (v: unknown) => void = () => {}
+    const gate = new Promise((r) => (release = r))
+    getLeaderboard.mockReturnValue(gate.then(() => ({ data: lb })))
+    getSessionRates.mockReturnValue(gate.then(() => ({ data: sr })))
+    const w = mountView()
+    await flushPromises()
+    expect(w.find('[data-test="ongoing-stub"]').exists()).toBe(true)
+    release(null)
+    await flushPromises()
   })
 })

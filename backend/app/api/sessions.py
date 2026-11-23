@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session as OrmSession
@@ -42,8 +44,11 @@ def list_sessions(
     # page 上限防巨值 OFFSET 触发 PG bigint 溢出 → 500(Phase 2 审阅 L1 同类,预防性修复)
     page: int = Query(1, ge=1, le=1_000_000),
     size: int = Query(20, ge=1, le=100),
+    # 可选状态过滤(看板「正在进行的签到」用 status=open)。Literal 使非法值(含大小写不符、
+    # 空串、带空格、逗号拼接)一律 422,而不是悄悄当成"不过滤"。
+    status_filter: Literal["open", "closed"] | None = Query(None, alias="status"),
 ) -> SessionPage:
-    rows, total = session_service.list_sessions(db, page, size)
+    rows, total = session_service.list_sessions(db, page, size, status_filter)
     return SessionPage(items=[_to_out(s, c) for s, c in rows], total=total, page=page, size=size)
 
 
