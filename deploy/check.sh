@@ -23,6 +23,9 @@ else
 fi
 
 echo "== compose 配置"
+if ! command -v python3 >/dev/null 2>&1; then
+  bad "缺少 python3,无法做 compose 断言(装 python3 后重跑)"
+fi
 tmp_env="$(mktemp)"; cfg="$(mktemp)"; problems="$(mktemp)"; stripped="$(mktemp)"
 trap 'rm -f "$tmp_env" "$cfg" "$problems" "$stripped"' EXIT
 cat >"$tmp_env" <<'ENV'
@@ -49,6 +52,20 @@ for name, s in services.items():
         p.append(f"{name}: 不允许 network_mode（会脱离 compose 网络）")
     if s.get("privileged") or s.get("pid") == "host" or s.get("ipc") == "host":
         p.append(f"{name}: 不允许 privileged / pid:host / ipc:host")
+    if s.get("user"):
+        p.append(f"{name}: 不允许覆盖 user(镜像本身已是非 root)")
+    if s.get("cap_add"):
+        p.append(f"{name}: 不允许 cap_add(容器逃逸面)")
+    if s.get("devices"):
+        p.append(f"{name}: 不允许挂载宿主设备")
+    nets = s.get("networks") or {}
+    if set(nets) != {"default"}:
+        p.append(f"{name}: 必须只加入 default 网络,实际 {sorted(nets)}")
+    for vol in s.get("volumes") or []:
+        if isinstance(vol, dict):
+            src = str(vol.get("source", ""))
+            if vol.get("type") != "volume" or "docker.sock" in src:
+                p.append(f"{name}: 只允许命名卷,禁止 {vol.get('type')} {src}")
     ports = s.get("ports") or []
     if name != "acm-backend" and ports:
         p.append(f"{name}: 不应发布端口（运维用 docker exec）")
@@ -63,8 +80,10 @@ sys.exit(1 if p else 0)
 PY
   then
     ok "compose 断言通过(name=acm、容器名 acm-*、仅后端发布且绑 127.0.0.1、网络 acm_default)"
-  else
+  elif [ -s "$problems" ]; then
     while IFS= read -r line; do [ -n "$line" ] && bad "$line"; done <"$problems"
+  else
+    bad "compose 断言脚本执行失败(无输出)"
   fi
 else
   bad "compose config 解析失败"
@@ -78,25 +97,34 @@ check_caddy 'reverse_proxy[[:space:]]+127\.0\.0\.1:8000' "/api 反代到 127.0.0
 check_caddy 'header_up[[:space:]]+X-Forwarded-For[[:space:]]+\{remote_host\}' "覆盖 X-Forwarded-For"
 check_caddy 'root[[:space:]]+\*[[:space:]]+/srv/acm/frontend' "静态根目录 /srv/acm/frontend"
 check_caddy 'try_files[[:space:]]+\{path\}[[:space:]]+/index\.html' "SPA 回退 index.html"
+check_caddy 'file_server' "静态文件服务(file_server)"
+check_caddy '^[[:space:]]*handle[[:space:]]*\{' "SPA 兜底 handle 未限定路径"
 
-echo "== Dockerfile"
-if grep -q -- '"127.0.0.1,172.16.0.0/12"' "$DOCKERFILE"; then
+echo "== Dockerfile(剥离注释后检查)"
+docker_code="$(sed -e 's/[[:space:]]#.*$//' -e '/^[[:space:]]*#/d' "$DOCKERFILE")"
+# 值必须与 --forwarded-allow-ips 出现在【同一行】:防止"注释里写了正确值、CMD 实际是别的"
+if printf '%s\n' "$docker_code" | grep -qE -- '--forwarded-allow-ips",?[[:space:]]*"127\.0\.0\.1,172\.16\.0\.0/12"'; then
   ok "forwarded-allow-ips 精确为 127.0.0.1,172.16.0.0/12"
 else
-  bad "forwarded-allow-ips 不是预期的精确值"
+  bad "forwarded-allow-ips 不是预期的精确值(或与值不在同一行)"
 fi
-grep -q -- '0\.0\.0\.0/0' "$DOCKERFILE" && bad "forwarded-allow-ips 不得包含 0.0.0.0/0" || ok "未信任任意来源"
-grep -q -- '--proxy-headers' "$DOCKERFILE" && ok "启用 --proxy-headers" || bad "缺少 --proxy-headers"
-grep -qE '^USER[[:space:]]+acm' "$DOCKERFILE" && ok "非 root 运行" || bad "缺少非 root USER"
+printf '%s\n' "$docker_code" | grep -q -- '0\.0\.0\.0/0' && bad "forwarded-allow-ips 不得包含 0.0.0.0/0" || ok "未信任任意来源"
+printf '%s\n' "$docker_code" | grep -q -- '--proxy-headers' && ok "启用 --proxy-headers" || bad "缺少 --proxy-headers"
+last_user=$(printf '%s\n' "$docker_code" | awk '/^USER[[:space:]]/ {print $2}' | tail -1)
+if [ "$last_user" = "acm" ]; then
+  ok "非 root 运行(最后一个 USER 为 acm)"
+else
+  bad "最后一个 USER 不是 acm(实际 ${last_user:-未设置})"
+fi
 
 echo "== 部署脚本安全扫描(剥离注释后)"
 sed -e 's/[[:space:]]#.*$//' -e '/^[[:space:]]*#/d' "$DEPLOY_SH" >"$stripped"
-DANGER='rm[[:space:]]+-rf|down[[:space:]]+-v|volume[[:space:]]+rm|system[[:space:]]+prune|pkill|killall|systemctl'
+DANGER='rm[[:space:]]+-r|down[[:space:]]+-v|volume[[:space:]]+rm|system[[:space:]]+prune|pkill|killall|systemctl|--privileged|--pid[= ]host|--network[= ]host|find[^;|]*-delete|shred|dd[[:space:]]+if='
 if grep -nE "$DANGER" "$stripped" >/dev/null; then
   bad "deploy.sh 出现破坏性/越界命令:"
   grep -nE "$DANGER" "$stripped" | sed 's/^/        /'
 else
-  ok "无 rm -rf / down -v / volume rm / prune / kill / systemctl"
+  ok "无 rm -r / down -v / volume rm / prune / kill / systemctl / privileged / host 网络 / find -delete"
 fi
 grep -q 'deploy/check.sh' "$DEPLOY_SH" && ok "deploy.sh 自己会调用 check.sh" || bad "deploy.sh 未接入 check.sh"
 bash -n "$DEPLOY_SH" && ok "deploy.sh 语法正确" || bad "deploy.sh 语法错误"

@@ -15,6 +15,16 @@
 
 Caddy 负责 TLS(自动签发与续期),因此**不需要 certbot,也不需要 nginx**。
 
+## 文档
+
+| 文件 | 内容 |
+|---|---|
+| `INSTALL.md` | 安装 Docker、镜像源、目录、`.env.prod`、装 Docker 前的基线 |
+| `CADDY.md` | 接入 `acm.eropchlight.top`、来源 IP 排查、回退 |
+| `PHASE8.md` | **逐步执行清单**(部署 → Caddy → 验收 → 压测 → 收尾) |
+| `check.sh` | 本地静态检查(`make check-deploy`) |
+| `ROLLBACK.md` | 回退镜像 / 前端 / 数据库 |
+
 ## 首次部署顺序
 
 1. 按 `INSTALL.md` 装 Docker、拉基础镜像、建目录、写 `deploy/.env.prod`(**装 Docker 前先记录基线**)

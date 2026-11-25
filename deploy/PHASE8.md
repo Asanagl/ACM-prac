@@ -10,16 +10,22 @@
 cd <仓库根>
 git checkout main && git pull --ff-only
 cd frontend && pnpm install --frozen-lockfile && pnpm build && cd ..
-tar --exclude=frontend/node_modules --exclude=backend/.venv -czf /tmp/acm-deploy.tgz .
+tar --exclude=./frontend/node_modules --exclude=./backend/.venv \
+    --exclude=./backend/.env --exclude=./deploy/.env.prod \
+    --exclude=./.env --exclude='./.env.*' --exclude=./.claude \
+    --exclude=./frontend/.env.local \
+    -czf /tmp/acm-deploy.tgz .
 ```
 
 包含 `.git`(`deploy.sh` 用它做镜像 tag,`check.sh` 要求是 git 仓库);不含 `node_modules` 与后端 venv。
+**必须保留上面这些排除项**:`tar` 不读 `.gitignore`,少了它们会把本机的 `backend/.env`、
+`deploy/.env.prod`、`.claude/` 等密钥与个人配置一起传上服务器。
 
 ## 1. 上传(只新建目录)🔒
 
 ```bash
 scp /tmp/acm-deploy.tgz root@<服务器>:/root/
-ssh root@<服务器> 'mkdir -p /root/XCPC-prac-png && tar -xzf /root/acm-deploy.tgz -C /root/XCPC-prac-png && cd /root/XCPC-prac-png && git log --oneline -1'
+ssh root@<服务器> 'mkdir -p /root/XCPC-prac-png && tar --no-same-owner -xzf /root/acm-deploy.tgz -C /root/XCPC-prac-png && chown -R root:root /root/XCPC-prac-png && rm -f /root/acm-deploy.tgz && cd /root/XCPC-prac-png && git log --oneline -1'
 ```
 
 ## 2. 装 Docker **之前**记录基线 👀
@@ -73,11 +79,13 @@ openssl rand -hex 32; openssl rand -hex 32; openssl rand -hex 32'
 ssh root@<服务器> 'cd /root/XCPC-prac-png && bash deploy/check.sh && bash deploy/deploy.sh'
 ```
 
-预期结尾 `完成。`。脚本会:记录基线 → 等 PG/Redis 健康 → 备份库(首次跳过) → 构建 →
-迁移 → 启动后端 → 等健康 → 安装前端 → 验证就绪与端口绑定 → 比对 Hydro。
+预期结尾 `完成。`。脚本会:记录基线 → 启动并等待 PG/Redis → 备份数据库(首次是对刚初始化的空库做快照) →
+构建镜像 → 迁移 → 启动后端并等健康 → 验证就绪与 8000 端口绑定 → 安装前端 → 比对 Hydro。
 此时 Caddy 尚未接入,会提示「首次部署属预期」。
 
-失败时脚本自动回退后端镜像,并按 `deploy/ROLLBACK.md` 处理。
+失败处理:构建、迁移、健康检查、就绪/公网验收、前端替换等失败时,脚本会**回退到上一镜像并中止**;
+首次部署没有旧镜像,则停止后端并中止。唯一不回退的是「Hydro 状态码发生变化」——那必须停下来人工排查。
+详细回退步骤见 `deploy/ROLLBACK.md`。
 
 ## 7. 接入 Caddy(对现有配置追加一行)🔒
 
