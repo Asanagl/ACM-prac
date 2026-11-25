@@ -23,9 +23,10 @@ class Settings(BaseSettings):
     checkin_rate_limit: int = 5  # 每 IP+学号 每窗口
     login_rate_limit: int = 5  # 每 IP 每窗口
     # 公开端点(签到/查场次)按 IP 的全局窗口:兜住『轮换学号』绕过 IP+学号 键、以及
-    # GET /public/sessions/{code} 无限试码。同一出口 IP(校园 NAT)下多人同时签到会共用该额度,
-    # 故默认放宽到 120 次/分钟;生产可按现场人数调整。
-    public_ip_rate_limit: int = 120
+    # GET /public/sessions/{code} 无限试码。同一出口 IP(校园 NAT)下所有人共用该额度。
+    # 每次扫码签到约 2 个公开请求(预填查场次 + 提交签到),故按「现场人数 ×2」再留余量;
+    # 默认 600/分钟 ≈ 同时满足 300 人。8 位随机码下这个额度对枚举仍无实际意义。
+    public_ip_rate_limit: int = 600
     rate_limit_window_seconds: int = 60
     # DB 连接池(每 worker 进程各自持有)。容量公式(本地压测实证,4 workers × 30 > 100 会打爆
     # PG 默认 max_connections=100 报 "too many clients"):

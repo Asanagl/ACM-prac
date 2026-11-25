@@ -575,7 +575,7 @@ def test_mobile_403_does_not_consume_per_student_checkin_quota(
 def test_mobile_403_counts_toward_global_ip_window(client, auth, one, monkeypatch) -> None:
     """被拒的手机请求【计入】全局 IP 窗口:否则手机 UA 成了不限量的请求/解析通道。
 
-    代价是同 NAT 下手机误操作会消耗少量共享额度;默认 120/min 下可接受(取舍见 README)。
+    代价是同 NAT 下手机误操作会消耗少量共享额度;默认 600/min 下可忽略(取舍见 README)。
     """
     s = get_settings()
     monkeypatch.setattr(s, "checkin_rate_limit", 1000)
