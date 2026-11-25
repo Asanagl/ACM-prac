@@ -39,8 +39,8 @@ def require_admin(
 def request_client_ip(request: Request) -> str:
     """客户端 IP(限流键使用)。
 
-    生产在 nginx 反代后:uvicorn 需以 --proxy-headers 启动并配置
-    --forwarded-allow-ips 为反代地址,才能从 X-Forwarded-For 解析真实 IP(Phase 7 部署文档落实)。
+    生产环境:uvicorn 以 --proxy-headers 启动、--forwarded-allow-ips 限定为反代地址
+    (Caddy 经 Docker 发布端口,对端是 172.x 网段),才能从 X-Forwarded-For 解析真实 IP。
     """
     return request.client.host if request.client else "unknown"
 

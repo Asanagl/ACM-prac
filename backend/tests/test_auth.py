@@ -24,7 +24,13 @@ from app.core.security import AUDIENCE, ISSUER, SUBJECT
 PASSWORD = "test-admin-password"
 
 # 公开白名单:精确路径(开放前缀会放过 /api/healthcheck-admin 这类蹭前缀路由)
-PUBLIC_EXACT = {"/api/health", "/api/auth/login", "/api/openapi.json", "/api/docs"}
+PUBLIC_EXACT = {
+    "/api/health",
+    "/api/health/ready",  # 就绪探针:只回 db/redis 的 ok/error,不含敏感信息
+    "/api/auth/login",
+    "/api/openapi.json",
+    "/api/docs",
+}
 # 目录前缀必须以 / 结尾(/api/public/* 为 Phase 3 起的成员签到面)
 PUBLIC_PREFIXES = ("/api/public/",)
 HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")

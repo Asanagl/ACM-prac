@@ -24,9 +24,8 @@ services:
       - shared_buffers=128MB
     volumes:
       - acm-pgdata:/var/lib/postgresql/data
-    ports:
-      # 只为运维调试(psql)暴露,仅本机可达
-      - "127.0.0.1:5433:5432"
+    # 不发布端口:后端经 compose 内部网络访问。需要 psql 时用
+    #   docker exec -it acm-postgres psql -U acm -d acm
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U acm -d acm"]
       interval: 5s
@@ -44,8 +43,7 @@ services:
     command: ["redis-server", "--appendonly", "yes", "--save", ""]
     volumes:
       - acm-redisdata:/data
-    ports:
-      - "127.0.0.1:6379:6379"
+    # 不发布端口(Redis 无认证,发布到宿主回环也会被本机其它进程访问)
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -91,7 +89,7 @@ services:
         - |
           import sys, urllib.request
           try:
-              r = urllib.request.urlopen("http://127.0.0.1:8000/api/health", timeout=3)
+              r = urllib.request.urlopen("http://127.0.0.1:8000/api/health/ready", timeout=3)
               sys.exit(0 if r.status == 200 else 1)
           except Exception:
               sys.exit(1)
@@ -102,6 +100,12 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
+
+networks:
+  # 显式固定网络名:deploy.sh 的迁移容器用 --network acm_default 加入,
+  # 避免 COMPOSE_PROJECT_NAME 被环境变量覆盖后网络改名
+  default:
+    name: acm_default
 
 volumes:
   acm-pgdata:

@@ -1,7 +1,8 @@
 # 回滚
 
 > 原则:**只动 acm-* 的东西**。任何时候都不要重启 Caddy 服务、不要动 frp / RustDesk / Hydro。
-> 数据库卷 `acm-pgdata`、`acm-redisdata` 永不删除——要重建请先按第 5 节导出。
+> 数据卷的实际名字是 `acm_acm-pgdata`、`acm_acm-redisdata`(compose project `acm` 前缀),
+> 永不删除——要重建请先按第 5 节导出。
 
 ## 1. 后端回到上一镜像(最常见)
 
@@ -55,12 +56,22 @@ docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod \
 
 ## 5. 从备份恢复
 
+备份是用 `pg_dump --clean --if-exists` 生成的普通 SQL,**恢复到非空库时会先 DROP 同名对象**,
+这正是灾难恢复需要的;但也会覆盖目标库的现有数据。
+
 ```bash
+# 1) 先停后端,避免恢复期间写库
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod stop acm-backend
+# 2) 恢复;出错立即停止(不要带着半恢复状态继续)
 gunzip -c /var/backups/acm/acm-<时间戳>.sql.gz | \
-  docker exec -i acm-postgres psql -U acm -d acm
+  docker exec -i acm-postgres psql -v ON_ERROR_STOP=1 -U acm -d acm
+# 3) 起后端并确认就绪
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod start acm-backend
+curl -fsS http://127.0.0.1:8000/api/health/ready
 ```
 
-恢复前先用 `docker compose ... stop acm-backend`,恢复后再 `start`。
+恢复前建议再备份一次“当前”(哪怕是坏的)状态,便于事后取证。
+`/var/backups/acm/` 只保留最近 10 份,旧的按需手动归档。
 
 ## 6. 应急:强制所有管理员重新登录
 

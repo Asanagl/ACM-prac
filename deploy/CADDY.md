@@ -8,7 +8,8 @@
 
 - Cloudflare:`acm` A 记录 → 服务器 IP,**灰云(DNS only)**
 - `/srv/acm/frontend` 已有前端构建产物(由 `deploy.sh` 放置)
-- 后端 `acm-backend` 健康(``curl -s http://127.0.0.1:8000/api/health``)
+- 后端 `acm-backend` 就绪(``curl -s http://127.0.0.1:8000/api/health/ready`` 应为
+  `{"status":"ok","db":"ok","redis":"ok"}`)
 
 ## 1. 放置站点文件(**必须先于**第 2 步)
 
@@ -18,7 +19,8 @@ install -m 644 <仓库>/deploy/caddy/acm.eropchlight.top.caddy \
   /etc/caddy/conf.d/acm.eropchlight.top.caddy
 ```
 
-先放文件再改主配置:如果 `import` 的通配匹配不到任何文件,Caddy 会直接报错。
+先放文件再改主配置更稳妥(Caddy 2.6.2 对空通配只打印 `No files matching import glob pattern` 警告、
+仍判为有效配置,但不要依赖这一点)。
 
 ## 2. 在主 Caddyfile 末尾追加一行
 
@@ -68,12 +70,22 @@ systemctl reload caddy     # 或: 注释掉 Caddyfile 里的 import 行
 站点块里写了 `header_up X-Forwarded-For {remote_host}`,用 Caddy 看到的直连地址**覆盖**
 客户端自带的值。后端以 `--proxy-headers --forwarded-allow-ips 127.0.0.1,172.16.0.0/12` 启动。
 
-部署后验证一次:用**错误密码**登录一次,再看日志里的来源 IP——
+**为什么必须信任 172.16.0.0/12**:Caddy 经 Docker 发布端口连接后端时,后端看到的对端是 docker 网关
+(172.x),而不是 127.0.0.1。uvicorn 只有在“对端可信”时才会采用 `X-Forwarded-For`。
+所以**不要**因为日志里出现 172.x 就把该网段从信任列表删掉——删掉之后 uvicorn 会忽略这个头,
+来源 IP 反而永远是 172.x,按 IP 限流也会失效。
+
+部署后验证一次:用**错误密码**登录,再看日志里的来源 IP——
 
 ```bash
 docker logs --since 2m acm-backend 2>&1 | grep -i 登录失败
 ```
 
-应当是**你自己的公网 IP**,而不是 `172.x`(docker 网关)或 `127.0.0.1`。
-若看到的是 172.x,说明 Docker 发布端口改变了源地址,把该网段从 `--forwarded-allow-ips`
-里去掉之前,先确认没有别的容器会连它。
+应当是**你自己的公网 IP**。若看到 172.x,排查顺序:①Caddy 日志里该请求是否存在、是否设置了 XFF;
+②`docker exec acm-backend python -c "import os;print(os.environ.get('FORWARDED_ALLOW_IPS','(未设置)'))"`
+(未设置时以镜像 CMD 里的值为准,可 `docker inspect acm-backend --format '{{.Config.Cmd}}'` 查看);
+③确认请求确实经过 Caddy(而不是直连 127.0.0.1:8000)。若需要更严格,可固定 compose 子网并只信任该子网。
+
+> Caddy 2.6.2 的 `validate` 会对 `header_up X-Forwarded-For` 打印一条
+> “Unnecessary header_up … ” 警告。**不要**因为这条警告删掉该行:`caddy adapt` 的输出确认它是
+> `set` 语义(覆盖),正是我们要的。

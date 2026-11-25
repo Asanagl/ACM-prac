@@ -5,6 +5,8 @@
 
 ## 1. 安装 Docker
 
+前置:`python3`(`deploy/check.sh` 用它做 compose 断言,Debian 自带)。
+
 服务器原本没有 Docker。用官方 apt 源:
 
 ```bash
@@ -56,8 +58,7 @@ install -d -m 755 /srv/acm /srv/acm/frontend
 cd <仓库根>/deploy
 cp .env.prod.example .env.prod
 chmod 600 .env.prod
-# 三个密钥各生成一次,粘贴进去。用 hex 而不是 base64:
-# base64 会产生 / + =,拼进 DATABASE_URL 时会破坏连接串
+# 三个密钥各生成一次(64 位十六进制,不含 @ : / ? $ 等会破坏 URL 或触发 Compose 插值的字符)
 openssl rand -hex 32
 ```
 
@@ -67,7 +68,22 @@ openssl rand -hex 32
 | `JWT_SECRET` | ≥16 字符;轮换它 = 应急全量登出 |
 | `ADMIN_PASSWORD` | 管理员登录密码,≥8 字符 |
 
-`deploy.sh` 会检查文件存在、权限为 600、三个值非空。
+`deploy.sh` 会检查文件存在、权限为 600、三个值非空且**不带引号**。
+
+> `PG_PASSWORD` 只在数据卷**首次初始化**时生效。此后直接改 `.env.prod` 里的 `PG_PASSWORD`
+> 不会改数据库里的密码,迁移会连接失败。要轮换请先
+> `docker exec acm-postgres psql -U acm -c "ALTER USER acm PASSWORD '...'"`,再更新 `.env.prod`。
+
+## 4.5 安装 Docker **之前**先记录基线
+
+安装 Docker 会改动系统(服务、iptables、网卡),需要在安装后对比,证明 Hydro/RustDesk 未受影响:
+
+```bash
+{ curl -s -o /dev/null -w 'oj %{http_code}\n' https://oj.syuctacm.cn/;
+  ss -tlnp | grep -E ':(80|443|2111[5-9]) '; } | tee /root/pre-docker-baseline.txt
+```
+
+装完后再跑一次:80/443 仍由 caddy 监听、21115–21119 仍在、Hydro 状态码不变。
 
 ## 5. 验证 Docker 网络可用
 

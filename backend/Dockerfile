@@ -11,12 +11,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 # 先只拷依赖声明,让这一层能命中缓存
-COPY pyproject.toml ./
+COPY pyproject.toml constraints.txt ./
 COPY app ./app
 COPY alembic ./alembic
 COPY alembic.ini ./
 
-RUN pip install --no-cache-dir .
+# constraints.txt 是在 3.12 镜像里实测解析出的精确版本,避免每次构建悄悄升级到新大版本
+RUN pip install --no-cache-dir -c constraints.txt .
 
 # 非 root 运行;alembic 只需读迁移文件,不需要写权限
 RUN useradd --create-home --uid 10001 acm

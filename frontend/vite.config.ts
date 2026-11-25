@@ -13,7 +13,7 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    // 开发代理:前端同源请求 /api → 本地后端,生产由 Nginx 承担同样的反代职责
+    // 开发代理:前端同源请求 /api → 本地后端,生产由 Caddy 承担同样的反代职责
     proxy: {
       '/api': {
         target: 'http://localhost:8000',

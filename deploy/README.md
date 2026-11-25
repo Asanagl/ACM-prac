@@ -9,15 +9,15 @@
 | 组件 | 容器 | 端口 | 谁访问 |
 |---|---|---|---|
 | 后端 FastAPI | `acm-backend` | 127.0.0.1:8000 | host 上的 Caddy |
-| PostgreSQL 16 | `acm-postgres` | 127.0.0.1:5433(仅调试) | 后端容器 |
-| Redis 7 | `acm-redis` | 127.0.0.1:6379(仅调试) | 后端容器 |
+| PostgreSQL 16 | `acm-postgres` | 不发布(用 `docker exec` 访问) | 后端容器 |
+| Redis 7 | `acm-redis` | 不发布 | 后端容器 |
 | 前端静态文件 | —(Caddy 直接托管) | 443/80 | 公网(经 Caddy) |
 
 Caddy 负责 TLS(自动签发与续期),因此**不需要 certbot,也不需要 nginx**。
 
 ## 首次部署顺序
 
-1. 按 `INSTALL.md` 装 Docker、拉基础镜像、建目录、写 `deploy/.env.prod`
+1. 按 `INSTALL.md` 装 Docker、拉基础镜像、建目录、写 `deploy/.env.prod`(**装 Docker 前先记录基线**)
 2. **Cloudflare**:`acm` A 记录 → 服务器 IP,代理状态选 **DNS only(灰云)**
 3. 本地构建前端并连同仓库上传到服务器:
    ```bash
@@ -31,6 +31,16 @@ Caddy 负责 TLS(自动签发与续期),因此**不需要 certbot,也不需要 n
    它会:预检 → 记录基线 → 备份数据库 → 构建镜像 → 迁移 → 启动后端 → 等待健康 → 更新前端 → 验收。
 5. 按 `CADDY.md` 接入站点并 reload Caddy(只做一次)。
 6. 走一遍「部署后核对清单」。
+
+部署前先在本机跑一次静态检查(不需要服务器):
+
+```bash
+make check-deploy
+```
+
+它用 `docker compose config --format json` 精确断言红线(project 名、容器名、端口绑定、网络),
+剥离注释后检查 Caddy 站点文件与 Dockerfile 的信任来源,并扫描 `deploy.sh` 里的破坏性命令。
+`deploy.sh` 自己也会在预检里调用它。
 
 ## 日常升级
 
@@ -57,7 +67,7 @@ docker ps --format '{{.Names}}'
 - `oj.syuctacm.cn` 仍是同一个状态码
 - 80/443 仍然只由 caddy 监听,**没有新增对外端口**
 - `docker ps` 里只多了 `acm-*` 三个容器
-- `ss -tlnp | grep -E ':(8000|5433|6379) '` 全部是 127.0.0.1,不是 0.0.0.0
+- `ss -tlnp | grep -E ':8000 '` 是 127.0.0.1,不是 0.0.0.0(PG/Redis 不发布端口)
 - RustDesk 的 21115–21119 仍在监听
 
 ## 容量与 workers
@@ -78,6 +88,13 @@ lru_cache 冷启动竞态在 40 线程下创建 40 个引擎,已修)。
   `deploy.sh --skip-frontend`),否则单 IP 压测会被挡成 429(Phase 3 实测成功率仅 6%)
 - 压测用专用场次,测完通过**应用 API** 删除该场次数据,**不要**直接动生产库
 - `loadtest.py` 在 429 占比 >5% 时会打印「无效压测、数字不得对外引用」
+
+## 磁盘保留策略
+
+每次部署会留下:上一镜像 `acm-backend:prev-*`、旧前端 `/srv/acm/frontend.old-*`、数据库备份
+`/var/backups/acm/acm-*.sql.gz`(脚本只自动保留最近 10 份)。镜像与前端目录**不会**自动清理,
+磁盘紧张时手动删旧(`docker rmi acm-backend:prev-<时间戳>`、删除自己确认过的 `.old-*` 与
+`/srv/acm/frontend.new-*`,后者只在替换中途失败时残留)。
 
 ## 日志
 

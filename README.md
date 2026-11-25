@@ -1,6 +1,6 @@
 # 校 ACM 协会训练管理系统
 
-签到 + 抽签 + 数据看板 —— Vue3 + FastAPI + PostgreSQL + Redis 全栈 MVP,真实部署(Nginx 反代 + HTTPS)。
+签到 + 抽签 + 数据看板 —— Vue3 + FastAPI + PostgreSQL + Redis 全栈 MVP,真实部署(Docker Compose + Caddy 自动 HTTPS)。
 
 > 项目按阶段交付中(P0 骨架 → P8 部署与压测)。架构决策、开发约定与服务器红线见 [CLAUDE.md](./CLAUDE.md)。
 

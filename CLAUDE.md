@@ -51,7 +51,7 @@ make revision m="说明"  # alembic 自动生成迁移
 │   ├── scripts/loadtest.py    # asyncio+httpx 压测:成功率/P50/P95/P99
 │   └── tests/                 # pytest(conftest 提供 TestClient;写库测试的隔离方案 Phase 2 定)
 ├── frontend/                  # pnpm + Vite;src/{api,router,stores,views,components}
-└── deploy/                    # prod compose / nginx.conf.sample / deploy.sh / ROLLBACK.md(产物由维护者本人上服务器执行)
+└── deploy/                    # prod compose / Caddy 站点文件 / deploy.sh / check.sh / ROLLBACK.md(产物由维护者本人上服务器执行)
 ```
 
 ## 架构决策(改动任何一条需先与维护者讨论)

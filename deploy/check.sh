@@ -1,103 +1,125 @@
 #!/usr/bin/env bash
-# 本地静态检查部署产物,不需要服务器、不会启动任何容器。用法:bash deploy/check.sh
-# 把几条红线变成可执行的检查:只绑 127.0.0.1、容器名 acm-*、X-Forwarded-For 覆盖、脚本语法。
+# 本地静态检查部署产物,不需要服务器、不启动任何容器。用法:bash deploy/check.sh
+# 检查的是「红线」而不是「文件存在」:用 compose 的 JSON 输出做精确断言,
+# 并扫描脚本里有没有破坏性/越界命令。
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE_FILE="$ROOT/deploy/docker-compose.prod.yml"
 CADDY_FILE="$ROOT/deploy/caddy/acm.eropchlight.top.caddy"
+DEPLOY_SH="$ROOT/deploy/deploy.sh"
+DOCKERFILE="$ROOT/backend/Dockerfile"
 fails=0
-ok()   { printf '  ok   %s\n' "$*"; }
-bad()  { printf '  FAIL %s\n' "$*"; fails=$((fails + 1)); }
+skips=0
+ok()   { printf '  ok    %s\n' "$*"; }
+bad()  { printf '  FAIL  %s\n' "$*"; fails=$((fails + 1)); }
+skip() { printf '  skip  %s\n' "$*"; skips=$((skips + 1)); }
 
-tmp="$(mktemp)"
-trap 'rm -f "$tmp"' EXIT
-cat >"$tmp" <<'ENV'
+echo "== 仓库状态"
+if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  ok "在 git 仓库中"
+else
+  bad "不在 git 仓库中(.env 入库检查会失效)"
+fi
+
+echo "== compose 配置"
+tmp_env="$(mktemp)"; cfg="$(mktemp)"; problems="$(mktemp)"; stripped="$(mktemp)"
+trap 'rm -f "$tmp_env" "$cfg" "$problems" "$stripped"' EXIT
+cat >"$tmp_env" <<'ENV'
 PG_PASSWORD=dummy-pg
 JWT_SECRET=dummy-secret-16chars
 ADMIN_PASSWORD=dummy-admin-pass
 ENV
-
-echo "== compose 配置"
-if config="$(docker compose -f "$COMPOSE_FILE" --env-file "$tmp" config 2>/dev/null)"; then
+if docker compose -f "$COMPOSE_FILE" --env-file "$tmp_env" config --format json >"$cfg" 2>/dev/null; then
   ok "compose config 可解析"
+  if python3 - "$cfg" >"$problems" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1]))
+p = []
+if cfg.get("name") != "acm":
+    p.append(f"顶层 name 必须是 acm,实际 {cfg.get('name')!r}(网络/卷名都会跟着变)")
+services = cfg.get("services") or {}
+if set(services) != {"acm-postgres", "acm-redis", "acm-backend"}:
+    p.append(f"服务集合不符: {sorted(services)}")
+for name, s in services.items():
+    cn = s.get("container_name") or ""
+    if not cn.startswith("acm-"):
+        p.append(f"{name}: container_name 必须是 acm-*,实际 {cn!r}")
+    if s.get("network_mode"):
+        p.append(f"{name}: 不允许 network_mode（会脱离 compose 网络）")
+    if s.get("privileged") or s.get("pid") == "host" or s.get("ipc") == "host":
+        p.append(f"{name}: 不允许 privileged / pid:host / ipc:host")
+    ports = s.get("ports") or []
+    if name != "acm-backend" and ports:
+        p.append(f"{name}: 不应发布端口（运维用 docker exec）")
+    for port in ports:
+        if port.get("host_ip") != "127.0.0.1":
+            p.append(f"{name}: 端口 {port.get('published')} 必须绑 127.0.0.1,实际 {port.get('host_ip')!r}")
+net = (cfg.get("networks") or {}).get("default") or {}
+if net.get("name") != "acm_default":
+    p.append(f"默认网络名必须是 acm_default,实际 {net.get('name')!r}")
+print("\n".join(p))
+sys.exit(1 if p else 0)
+PY
+  then
+    ok "compose 断言通过(name=acm、容器名 acm-*、仅后端发布且绑 127.0.0.1、网络 acm_default)"
+  else
+    while IFS= read -r line; do [ -n "$line" ] && bad "$line"; done <"$problems"
+  fi
 else
   bad "compose config 解析失败"
-  config=""
 fi
 
-if [ -n "$config" ]; then
-  # 每一条 published 都必须配 host_ip: 127.0.0.1(Docker 不允许 0.0.0.0 暴露)
-  pub=$(printf '%s\n' "$config" | grep -c 'published:' || true)
-  host=$(printf '%s\n' "$config" | grep -c 'host_ip: 127.0.0.1' || true)
-  if [ "$pub" -gt 0 ] && [ "$pub" -eq "$host" ]; then
-    ok "全部 $pub 个发布端口只绑 127.0.0.1"
-  else
-    bad "发布端口 $pub 个,但只有 $host 个绑了 127.0.0.1"
-  fi
+echo "== Caddy 站点文件(去掉注释后检查)"
+caddy="$(sed -e 's/[[:space:]]#.*$//' -e '/^[[:space:]]*#/d' "$CADDY_FILE")"
+check_caddy() { if printf '%s\n' "$caddy" | grep -qE "$1"; then ok "$2"; else bad "$2"; fi; }
+check_caddy 'handle[[:space:]]+/api/\*' "/api 路径有独立 handle"
+check_caddy 'reverse_proxy[[:space:]]+127\.0\.0\.1:8000' "/api 反代到 127.0.0.1:8000"
+check_caddy 'header_up[[:space:]]+X-Forwarded-For[[:space:]]+\{remote_host\}' "覆盖 X-Forwarded-For"
+check_caddy 'root[[:space:]]+\*[[:space:]]+/srv/acm/frontend' "静态根目录 /srv/acm/frontend"
+check_caddy 'try_files[[:space:]]+\{path\}[[:space:]]+/index\.html' "SPA 回退 index.html"
 
-  names=$(printf '%s\n' "$config" | awk '/container_name:/ {print $2}')
-  if [ -n "$names" ] && ! printf '%s\n' "$names" | grep -qv '^acm-'; then
-    ok "容器名全部为 acm-*:$(printf '%s ' $names)"
-  else
-    bad "存在非 acm-* 的容器名:$(printf '%s ' $names)"
-  fi
-
-  if printf '%s\n' "$config" | grep -q 'name: acm'; then
-    ok "独立 compose project(name: acm)"
-  else
-    bad "缺少独立 compose project 名"
-  fi
-
-fi
-
-# 启动参数在 Dockerfile 的 CMD 里(compose 未覆盖 command 时)
-if grep -q -- '--proxy-headers' "$ROOT/backend/Dockerfile"; then
-  ok "uvicorn 以 --proxy-headers 启动(Dockerfile CMD)"
+echo "== Dockerfile"
+if grep -q -- '"127.0.0.1,172.16.0.0/12"' "$DOCKERFILE"; then
+  ok "forwarded-allow-ips 精确为 127.0.0.1,172.16.0.0/12"
 else
-  bad "后端启动参数缺少 --proxy-headers"
+  bad "forwarded-allow-ips 不是预期的精确值"
 fi
-if grep -q -- '--forwarded-allow-ips' "$ROOT/backend/Dockerfile"; then
-  ok "显式限定信任的反代地址"
-else
-  bad "缺少 --forwarded-allow-ips"
-fi
+grep -q -- '0\.0\.0\.0/0' "$DOCKERFILE" && bad "forwarded-allow-ips 不得包含 0.0.0.0/0" || ok "未信任任意来源"
+grep -q -- '--proxy-headers' "$DOCKERFILE" && ok "启用 --proxy-headers" || bad "缺少 --proxy-headers"
+grep -qE '^USER[[:space:]]+acm' "$DOCKERFILE" && ok "非 root 运行" || bad "缺少非 root USER"
 
-echo "== Caddy 站点文件"
-if grep -q 'header_up X-Forwarded-For {remote_host}' "$CADDY_FILE"; then
-  ok "覆盖客户端自带的 X-Forwarded-For"
+echo "== 部署脚本安全扫描(剥离注释后)"
+sed -e 's/[[:space:]]#.*$//' -e '/^[[:space:]]*#/d' "$DEPLOY_SH" >"$stripped"
+DANGER='rm[[:space:]]+-rf|down[[:space:]]+-v|volume[[:space:]]+rm|system[[:space:]]+prune|pkill|killall|systemctl'
+if grep -nE "$DANGER" "$stripped" >/dev/null; then
+  bad "deploy.sh 出现破坏性/越界命令:"
+  grep -nE "$DANGER" "$stripped" | sed 's/^/        /'
 else
-  bad "Caddy 没有覆盖 X-Forwarded-For(来源 IP 可被伪造)"
+  ok "无 rm -rf / down -v / volume rm / prune / kill / systemctl"
 fi
-if grep -q 'reverse_proxy 127.0.0.1:8000' "$CADDY_FILE"; then
-  ok "/api 反代到 127.0.0.1:8000"
-else
-  bad "Caddy 未反代到回环地址"
-fi
-if grep -q 'root \* /srv/acm/frontend' "$CADDY_FILE"; then
-  ok "前端根目录 /srv/acm/frontend"
-else
-  bad "Caddy 未指向前端目录"
-fi
+grep -q 'deploy/check.sh' "$DEPLOY_SH" && ok "deploy.sh 自己会调用 check.sh" || bad "deploy.sh 未接入 check.sh"
+bash -n "$DEPLOY_SH" && ok "deploy.sh 语法正确" || bad "deploy.sh 语法错误"
 
-echo "== 脚本与仓库卫生"
-bash -n "$ROOT/deploy/deploy.sh" && ok "deploy.sh 语法正确" || bad "deploy.sh 语法错误"
 if command -v shellcheck >/dev/null; then
-  shellcheck -S warning "$ROOT/deploy/deploy.sh" && ok "shellcheck 通过" || bad "shellcheck 报告问题"
+  shellcheck -S warning "$DEPLOY_SH" && ok "shellcheck 通过" || bad "shellcheck 报告问题"
 else
-  echo "  skip shellcheck 未安装(建议:apt install shellcheck)"
+  skip "shellcheck 未安装(未检查)"
 fi
-[ -f "$ROOT/backend/Dockerfile" ] && ok "backend/Dockerfile 存在" || bad "缺少 backend/Dockerfile"
-if git -C "$ROOT" check-ignore -q deploy/.env.prod.example; then
-  bad "deploy/.env.prod.example 被 gitignore(示例文件应入库)"
-else
-  ok ".env.prod.example 未被忽略"
-fi
-if git -C "$ROOT" ls-files --error-unmatch deploy/.env.prod >/dev/null 2>&1; then
-  bad "deploy/.env.prod 被提交进了仓库!"
-else
-  ok "deploy/.env.prod 未入库"
+
+echo "== 仓库卫生"
+[ -f "$DOCKERFILE" ] && ok "backend/Dockerfile 存在" || bad "缺少 backend/Dockerfile"
+if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  git -C "$ROOT" ls-files --error-unmatch deploy/.env.prod.example >/dev/null 2>&1 \
+    && ok "deploy/.env.prod.example 已入库" || bad "deploy/.env.prod.example 未入库"
+  git -C "$ROOT" check-ignore -q deploy/.env.prod && ok "deploy/.env.prod 被忽略" || bad "deploy/.env.prod 未被忽略"
+  git -C "$ROOT" ls-files --error-unmatch deploy/.env.prod >/dev/null 2>&1 \
+    && bad "deploy/.env.prod 被提交进了仓库!" || ok "deploy/.env.prod 未入库"
 fi
 
 echo
-if [ "$fails" -eq 0 ]; then echo "全部通过"; else echo "$fails 项失败"; exit 1; fi
+if [ "$fails" -eq 0 ]; then
+  echo "全部通过${skips:+, 另有 $skips 项未检查}"
+else
+  echo "$fails 项失败${skips:+, 另有 $skips 项未检查}"; exit 1
+fi

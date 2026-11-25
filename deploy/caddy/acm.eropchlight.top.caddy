@@ -18,7 +18,8 @@ acm.eropchlight.top {
 	handle /api/* {
 		reverse_proxy 127.0.0.1:8000 {
 			# 用 Caddy 看到的直连地址【覆盖】客户端自带的 X-Forwarded-For。
-			# 不覆盖的话,客户端可以伪造该头,签到端 IP 记录与按 IP 限流都会被绕过。
+			# Caddy 默认是“追加”;显式覆盖让头保持干净,不依赖下游如何选择地址
+			# (uvicorn 从右往左取第一个不可信地址),也避免其它消费者误读客户端自报值。
 			header_up X-Forwarded-For {remote_host}
 			header_up X-Real-IP {remote_host}
 		}
