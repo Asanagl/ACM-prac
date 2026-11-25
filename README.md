@@ -117,14 +117,15 @@ acm-backend ──▶ acm-redis   (compose 内部网络 :6379)
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/health` | 健康检查 |
-| GET | `/api/public/sessions/{code}` | 码 → 场次标题与状态;无效码统一 404(防枚举) |
-| POST | `/api/public/checkins` | `{code, student_no, client?}`;幂等 200;手机/平板 403;无效 404;已关闭 409;限流 429 |
+| GET | `/api/public/sessions/{code}` | 码 → 场次标题与状态;格式非法 422;**格式合法但不存在统一 404**(防枚举) |
+| POST | `/api/public/checkins` | `{code, student_no, client?}`;幂等 200;手机/平板 403;格式/字段非法 422;无效 404;已关闭 409;限流 429 |
+| POST | `/api/auth/login` | `{password}` → JWT;**无需鉴权**(登录本身);错误密码 401,按 IP 限流 429 |
 
 **管理员(Bearer JWT)**
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/auth/login` · GET `/api/auth/me` | 登录 / 当前身份 |
+| GET | `/api/auth/me` | 当前身份 |
 | GET/POST | `/api/members` · POST `/api/members/import` · DELETE `/api/members/{id}` | 成员与 CSV 导入(逐行报告)/ 软删 |
 | GET/POST | `/api/sessions` · GET/PATCH/DELETE `/api/sessions/{id}` | 场次;列表支持 `status=open|closed` |
 | POST | `/api/sessions/{id}/code:regenerate` | 换码(缓存立即失效) |
