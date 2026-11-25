@@ -61,16 +61,80 @@ make frontend-install && make frontend   # 前端 :5173(开发代理 /api → :8
   注意:请求体的 schema 校验发生在端点函数之前,**非法 body 不消耗应用层额度**——这一层需要网关或
   ASGI 中间件兜底,当前未做(部署在 Caddy 之后,可在外层加限流)。**只能挡住正常用户的误用**:UA 可伪造,手机「请求桌面版网站」与
   iPadOS 默认发送的就是电脑 UA,无法识别。上线前需通知成员不要在微信里直接打开签到链接
-- **部署前置**:IP 要可信,必须以 `--proxy-headers` 启动 uvicorn,且 nginx 用 `$remote_addr` **覆盖** `X-Forwarded-For`,
-  否则会全记成 nginx 的地址或可被客户端伪造;浏览器定位需要 HTTPS
+- **部署前置**:IP 要可信,必须以 `--proxy-headers` 启动 uvicorn,且 Caddy 用 `{remote_host}` **覆盖** `X-Forwarded-For`,
+  否则会全记成反代的地址或可被客户端伪造;浏览器定位需要 HTTPS
 
 ## 架构说明
 
-(Phase 6/8 完善:请求流、数据模型、Redis 用途、部署拓扑图)
+### 请求流
 
-## API 文档
+```
+浏览器 ──HTTPS──▶ Caddy(host,80/443,自动签发证书)
+                    ├─ /api/* ──▶ 127.0.0.1:8000  acm-backend(uvicorn ×2,--proxy-headers)
+                    └─ 其它   ──▶ /srv/acm/frontend  前端构建产物(SPA 回退 index.html)
 
-后端启动后访问 `http://localhost:8000/api/docs`(FastAPI 自动生成 OpenAPI)。
+acm-backend ──▶ acm-postgres(compose 内部网络 :5432)
+acm-backend ──▶ acm-redis   (compose 内部网络 :6379)
+```
+
+- 只有后端发布到 `127.0.0.1:8000`;PG/Redis 的端口只为运维调试发布到本机,不对外
+- 来源 IP 由 Caddy 用 `{remote_host}` **覆盖** `X-Forwarded-For`,后端 `--proxy-headers`
+  只信任 `127.0.0.1` 与 docker 网段——这是「签到端 IP 记录」和「按 IP 限流」可信的前提
+- 容器一律 `acm-*`、独立 compose project,与服务器上的 Hydro / RustDesk 无交集
+
+### 数据模型
+
+| 表 | 关键约束 | 说明 |
+|---|---|---|
+| `members` | `student_no` UNIQUE | 学号 = 全局唯一身份(自然键);删除是软删 `is_active=false` |
+| `sessions` | `code` UNIQUE | 签到码;`roster_size` 创建时固化(可修正),作为签到率分母 |
+| `checkins` | UNIQUE(`session_id`,`member_id`) | 幂等的根基;冗余学号/姓名快照;签到端信息(IP/UA/设备标识/定位)全部可空 |
+| `draws` | `session_id` ON DELETE RESTRICT | 有抽签记录的场次不能删;`seed` + `pool_snapshot` 可离线复现 |
+| `draw_results` | UNIQUE(`draw_id`,`position`) | 结果与快照 |
+
+### 并发与连接
+
+- 签到写入是 `INSERT … ON CONFLICT DO NOTHING RETURNING`:冲突时返回 duplicate,两种情况都是 200
+- 端点是同步 `def`,跑在 uvicorn 线程池;返回前用 `@releases_db_connection` 提前归还连接,
+  避免「序列化阶段再申请线程池令牌」造成的死锁(Phase 3 实测发现并修复)
+- 连接池容量公式:`workers × (DB_POOL_SIZE + DB_MAX_OVERFLOW) + 余量 ≤ PG max_connections`
+- 单例配置/引擎/Redis 客户端用双重检查锁,避免冷启动并发创建多份(Phase 3 实测 40 线程 40 个引擎)
+
+### Redis 的两种用途(不做其它缓存)
+
+1. 限流滑动窗口:签到按 `IP+学号`,登录按 IP,公开端点另有按 IP 的全局窗口
+2. 签到码 → 场次信息缓存(TTL 60s,场次变更时主动失效)
+
+### 鉴权
+
+单管理员、密码走环境变量;JWT HS256,12h,claims 全部必需;token 存 localStorage,
+401 统一清理并跳登录(公开页豁免)。`/api/docs` 生产保持公开(展示用),管理端点全部有守卫。
+
+## API 摘要
+
+完整契约见运行时 OpenAPI:后端启动后访问 `http://localhost:8000/api/docs`。
+
+**公开(无鉴权)**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 健康检查 |
+| GET | `/api/public/sessions/{code}` | 码 → 场次标题与状态;格式非法 422;**格式合法但不存在统一 404**(防枚举) |
+| POST | `/api/public/checkins` | `{code, student_no, client?}`;幂等 200;手机/平板 403;格式/字段非法 422;无效 404;已关闭 409;限流 429 |
+| POST | `/api/auth/login` | `{password}` → JWT;**无需鉴权**(登录本身);错误密码 401,按 IP 限流 429 |
+
+**管理员(Bearer JWT)**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/auth/me` | 当前身份 |
+| GET/POST | `/api/members` · POST `/api/members/import` · DELETE `/api/members/{id}` | 成员与 CSV 导入(逐行报告)/ 软删 |
+| GET/POST | `/api/sessions` · GET/PATCH/DELETE `/api/sessions/{id}` | 场次;列表支持 `status=open|closed` |
+| POST | `/api/sessions/{id}/code:regenerate` | 换码(缓存立即失效) |
+| GET | `/api/sessions/{id}/checkins` | 签到名单(含客户端信息与共用标记) |
+| POST | `/api/sessions/{id}/client-info:clear` | 清除本场设备/IP/位置信息,返回 `{cleared}` |
+| POST/GET | `/api/sessions/{id}/draws` · GET `/api/draws/{id}` | 抽签 / 复查(seed + 快照) |
+| GET | `/api/dashboard/leaderboard?limit=` · `/api/dashboard/sessions` | 排行 / 每场签到率 |
 
 ## 测试
 

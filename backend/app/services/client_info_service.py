@@ -2,7 +2,8 @@
 
 【性质】这些都是客户端自报或可伪造的线索,不是证据:
 - device_id 清缓存/隐私窗口即可换;UA 可随意伪造;定位可被工具伪造
-- IP 取决于部署:nginx 必须覆盖 X-Forwarded-For,否则会全记成 nginx 的地址或可被伪造
+- IP 取决于部署:Caddy 必须用直连地址覆盖 X-Forwarded-For,后端只信任反代网段,
+  否则会全记成反代的地址或可被客户端伪造
 """
 
 import logging
