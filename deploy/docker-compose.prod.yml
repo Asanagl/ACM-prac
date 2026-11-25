@@ -1,0 +1,108 @@
+# 生产编排:容器名全部 acm-* 前缀、独立 project(acm),与服务器上的其它服务无交集。
+# 只有 acm-backend 对外(且只绑 127.0.0.1),由 host 上的 Caddy 反代并终止 TLS。
+# 用法见 deploy/README.md;一切命令由维护者本人执行。
+
+name: acm
+
+services:
+  acm-postgres:
+    image: postgres:16-alpine
+    container_name: acm-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: acm
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?deploy/.env.prod 里必须设置 PG_PASSWORD}
+      POSTGRES_DB: acm
+      # 中文排序/比较保持一致,避免不同环境下 ORDER BY 差异
+      LANG: C.UTF-8
+    command:
+      - postgres
+      # 默认 max_connections=100 足够:2 workers × (5+10) + 迁移/管理余量 ≈ 35
+      - -c
+      - max_connections=100
+      - -c
+      - shared_buffers=128MB
+    volumes:
+      - acm-pgdata:/var/lib/postgresql/data
+    ports:
+      # 只为运维调试(psql)暴露,仅本机可达
+      - "127.0.0.1:5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U acm -d acm"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  acm-redis:
+    image: redis:7-alpine
+    container_name: acm-redis
+    restart: unless-stopped
+    # 只用于限流窗口与签到码缓存,不持久化关键数据;AOF 打开以免重启后限流窗口清零被利用
+    command: ["redis-server", "--appendonly", "yes", "--save", ""]
+    volumes:
+      - acm-redisdata:/data
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  acm-backend:
+    build:
+      context: ../backend
+    image: acm-backend:${IMAGE_TAG:-latest}
+    container_name: acm-backend
+    restart: unless-stopped
+    depends_on:
+      acm-postgres:
+        condition: service_healthy
+      acm-redis:
+        condition: service_healthy
+    environment:
+      # 容器之间走 compose 内部网络;不经过 host 端口
+      DATABASE_URL: postgresql+psycopg://acm:${PG_PASSWORD:?}@acm-postgres:5432/acm
+      REDIS_URL: redis://acm-redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:?deploy/.env.prod 里必须设置 JWT_SECRET}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?deploy/.env.prod 里必须设置 ADMIN_PASSWORD}
+      CORS_ORIGINS: https://acm.eropchlight.top
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-720}
+      # 限流:Phase 8 压测前必须同时放宽 CHECKIN_RATE_LIMIT 与 PUBLIC_IP_RATE_LIMIT
+      CHECKIN_RATE_LIMIT: ${CHECKIN_RATE_LIMIT:-5}
+      LOGIN_RATE_LIMIT: ${LOGIN_RATE_LIMIT:-5}
+      PUBLIC_IP_RATE_LIMIT: ${PUBLIC_IP_RATE_LIMIT:-120}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+    ports:
+      # 只有这一处对外(本机),由 Caddy 反代
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import sys, urllib.request
+          try:
+              r = urllib.request.urlopen("http://127.0.0.1:8000/api/health", timeout=3)
+              sys.exit(0 if r.status == 200 else 1)
+          except Exception:
+              sys.exit(1)
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+volumes:
+  acm-pgdata:
+  acm-redisdata:

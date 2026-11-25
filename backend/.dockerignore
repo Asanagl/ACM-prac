@@ -1,0 +1,10 @@
+# 镜像只需要 app/、alembic/、pyproject.toml 与 alembic.ini
+tests/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.env
+.env.*
+scripts/

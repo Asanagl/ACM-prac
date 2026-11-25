@@ -13,7 +13,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 前端:Vue 3 + Vite + TypeScript + Tailwind CSS + Pinia + vue-router + axios + ECharts,包管理 **pnpm**
 - 后端:Python(本地 3.14 venv;生产容器 python:3.12-slim)+ FastAPI + SQLAlchemy 2.x(**同步**引擎)+ psycopg 3 + Alembic + PyJWT + redis-py
 - 数据:PostgreSQL 16 + Redis 7(本地开发用 `docker-compose.dev.yml`;**dev PG 映射 127.0.0.1:5433**,因 host 自有 PostgreSQL 占用 5432——那个不是本项目的,不要动)
-- 部署:云服务器(IP 不入仓库,见维护者私人记录),全栈 Docker Compose(容器名 `acm-*` 前缀)+ host Nginx 反代 + certbot HTTPS,域名 `acm.eropchlight.top`
+- 部署:云服务器(IP 不入仓库,见维护者私人记录),全栈 Docker Compose(容器名 `acm-*` 前缀)+ **host Caddy 反代与自动 HTTPS** + 前端静态文件由 Caddy 托管,域名 `acm.eropchlight.top`。**变更记录(维护者 2026-11-25)**:服务器实测 80/443 已由 Caddy 占用(托管 `oj.syuctacm.cn`,Hydro 经 frp 内网隧道),且原本没有 Docker/nginx;故弃用「Nginx + certbot」,改为 Caddy 独立站点文件 + 主配置一行 `import`,Docker 由维护者自行安装
 
 ## 常用命令
 
@@ -83,7 +83,7 @@ make revision m="说明"  # alembic 自动生成迁移
 
 ## 服务器红线(绝对遵守)
 
-- 服务器上跑着学校 **Hydro OJ 转发服务与竞赛服务,绝不允许影响**:新容器一律 `acm-` 前缀、独立 compose project;端口只绑 127.0.0.1 且部署前 `ss` 预检;Nginx 只**新增**独立 conf 文件、不编辑任何现有配置;`nginx -t` 通过才 `reload`(禁止 restart)。
+- 服务器上跑着学校 **Hydro OJ 转发服务与竞赛服务(RustDesk 亦在同一台),绝不允许影响**:新容器一律 `acm-` 前缀、独立 compose project;端口只绑 127.0.0.1 且部署前 `ss` 预检;Caddy 只**新增** `/etc/caddy/conf.d/` 下的独立站点文件,主配置仅追加一行 `import`;`caddy validate` 通过才 `systemctl reload caddy`(**禁止 restart**,会中断 Hydro)。
 - SSH 上服务器只跑**只读**命令、**零落盘**(不留任何脚本/文件),每条命令先经维护者批准。
 - 部署阶段一切文件由维护者本人上传、一切命令由维护者本人执行;仓库只交付脚本 + 文档 + 前后核对清单。
 - 一切测试/压测只在本地打本地环境;部署后压测走公网 HTTPS 端点 + 专用 loadtest 场次,测完经应用 API 删除该场次数据;**禁止**对生产库直接 SQL 操作、禁止破坏性命令(rm -rf、drop 等)。
