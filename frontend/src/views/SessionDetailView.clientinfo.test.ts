@@ -246,10 +246,11 @@ describe('一键清除', () => {
     await flushPromises()
     await w.get('[data-test="clear-btn"]').trigger('click')
     const ok = w.get('[data-test="clear-ok"]')
-    await ok.trigger('click')
-    await ok.trigger('click')
-    await ok.trigger('click')
+    // 三次点击在【同一次 DOM 更新之前】触发:此时按钮的 disabled 还没生效,
+    // 能真正验证处理函数里的 clearBusy 守卫(此前 await 每次点击,只有 disabled 在挡,测试空转)
+    const clicks = [ok.trigger('click'), ok.trigger('click'), ok.trigger('click')]
     release({ data: { cleared: 1 } })
+    await Promise.all(clicks)
     await flushPromises()
     expect(clearClientInfo).toHaveBeenCalledTimes(1)
   })

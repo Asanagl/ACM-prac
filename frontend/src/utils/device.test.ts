@@ -11,6 +11,7 @@ import { makeStorage } from '@/test-utils/memoryStorage'
 
 import {
   GEO_TIMEOUT_MS,
+  degradeGeoReport,
   getDeviceId,
   isMobileOrTabletUA,
   requestLocation,
@@ -219,5 +220,37 @@ describe('requestLocation:任何结果都 resolve,绝不 reject、绝不无限�
     expect(opts.timeout).toBeLessThanOrEqual(GEO_TIMEOUT_MS)
     expect(opts.timeout).toBeGreaterThan(0)
     expect(opts.maximumAge).toBe(0)
+  })
+})
+
+describe('degradeGeoReport:浏览器给出越界数值时降级为「不可用」,不让签到卡在 422', () => {
+  const granted = (over: Record<string, number> = {}) => ({
+    geo_status: 'granted' as const,
+    geo_lat: 31.23,
+    geo_lng: 121.47,
+    geo_accuracy_m: 50,
+    ...over,
+  })
+
+  it('正常值原样返回(同一个对象)', () => {
+    const g = granted()
+    expect(degradeGeoReport(g)).toBe(g)
+  })
+
+  it.each([
+    ['纬度 91', { geo_lat: 91 }],
+    ['纬度 -91', { geo_lat: -91 }],
+    ['经度 181', { geo_lng: 181 }],
+    ['经度 -181', { geo_lng: -181 }],
+    ['精度为负', { geo_accuracy_m: -1 }],
+    ['精度超过后端上限(1000km)', { geo_accuracy_m: 2_000_000 }],
+    ['纬度为 NaN', { geo_lat: NaN }],
+    ['经度为 Infinity', { geo_lng: Infinity }],
+  ])('%s → unavailable 且不带坐标', (_n, over) => {
+    expect(degradeGeoReport(granted(over))).toEqual({ geo_status: 'unavailable' })
+  })
+
+  it('非 granted 状态原样返回', () => {
+    expect(degradeGeoReport({ geo_status: 'denied' })).toEqual({ geo_status: 'denied' })
   })
 })

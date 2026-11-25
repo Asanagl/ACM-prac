@@ -185,3 +185,63 @@ def test_sanitize_result_is_always_insertable_text() -> None:
     out = sanitize_user_agent("abc\ud800def")
     assert out is not None
     out.encode("utf-8")  # 不抛异常
+
+
+# ---------- 审阅 PR #17 补强:误拦截 / 误放行 / 误标 ----------
+
+WINDOWS_PHONE_UA = (
+    "Mozilla/5.0 (Windows Phone 10.0; Android 6.0.1; Microsoft; Lumia 950) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/52.0 Mobile Safari/537.36 Edge/15.15063"
+)
+# 完整 PC 上的旧 IE「Tablet PC」组件:不是平板,不能拦
+WINDOWS_TABLET_PC = (
+    "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1; Tablet PC 2.0; .NET CLR 1.1.4322)"
+)
+SAILFISH = (
+    "Mozilla/5.0 (Linux; U; Sailfish 3.4.0; Mobile; rv:45.0) Gecko/45.0 Firefox/45.0 "
+    "SailfishBrowser/1.0"
+)
+KINDLE_EREADER = (
+    "Mozilla/5.0 (Linux; U; en-US) AppleWebKit/531.21.10 (KHTML, like Gecko) "
+    "Version/3.0.4 Mobile/7B367 Safari/531.21.10 Kindle/3.0+"
+)
+WXWORK = WIN_CHROME + " wxwork/4.1.10 MicroMessenger/7.0.1"
+
+
+def test_windows_phone_is_windows_not_android() -> None:
+    """Windows Phone 的兼容 UA 里带 Android 串:必须先判 Windows Phone,否则系统被标成 Android。"""
+    p = parse_user_agent(WINDOWS_PHONE_UA)
+    assert p.device == "mobile"
+    assert p.os == "Windows"
+
+
+def test_windows_tablet_pc_is_a_desktop_and_is_not_blocked() -> None:
+    """「Tablet PC」是 Windows PC 的旧组件名,整机是台式/笔记本,不能误拦。"""
+    assert parse_user_agent(WINDOWS_TABLET_PC).device == "desktop"
+
+
+def test_sailfish_phone_is_mobile() -> None:
+    """Sailfish 的 UA 是 Linux 桌面形状(没有 Android/Mobile 之外的桌面标记),不能放行。"""
+    assert parse_user_agent(SAILFISH).device == "mobile"
+
+
+def test_kindle_ereader_is_not_a_desktop() -> None:
+    """非 Android 的 Kindle 电子书只靠 'Kindle' 规则识别;删掉它会被当成 Linux 桌面放行。"""
+    assert parse_user_agent(KINDLE_EREADER).device == "tablet"
+
+
+def test_wxwork_is_labelled_wecom_not_wechat() -> None:
+    """企业微信的 UA 同时含 wxwork 与 MicroMessenger,应标为 WeCom(电脑版,放行)。"""
+    p = parse_user_agent(WXWORK)
+    assert p.device == "desktop"
+    assert p.browser is not None and p.browser.startswith("WeCom")
+
+
+def test_browser_version_digits_are_limited() -> None:
+    """版本号位数必须限制:否则构造 60 位版本号会撑爆 browser 列(48)→ 公开端点 500。"""
+    ua = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/" + "9" * 60 + " Safari/537.36"
+    )
+    p = parse_user_agent(ua)
+    assert p.browser is not None and len(p.browser) <= 48

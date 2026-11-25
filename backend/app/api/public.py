@@ -64,14 +64,18 @@ def public_checkin(
     db: OrmSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> CheckinResponse:
+    # 全局 IP 窗口放在最前:手机 UA 的请求也会消耗它,否则「强制电脑」会变成一条
+    # 不受任何应用层限流的请求/解析通道(审阅 M5)。代价是同 NAT 下的手机误操作会占用
+    # 少量共享额度;默认 120/min,可接受,取舍见 README。
+    _enforce_ip_window(request, settings)
     # 强制电脑签到(issue #15,维护者决定):明确识别为手机/平板的 UA 直接 403。
-    # 放在限流与签到码/学号校验【之前】:该判断只依赖 UA,与码/学号是否有效无关,
-    # 所以不构成枚举侧信道;被拒的手机请求也不占用限流额度(否则同 IP 的手机用户会挤掉电脑用户)。
+    # 在「IP+学号」签到限流与签到码/学号校验之前:该判断只依赖 UA,与码/学号是否有效无关,
+    # 不构成枚举侧信道;被拒的手机请求也不消耗「IP+学号」额度
+    # (否则一台手机能挤掉同 IP 电脑用户的额度)。
     # 无法识别的 UA(空、curl、压测脚本)放行。UA 可伪造,这只能挡住正常用户的误用。
     raw_ua = request.headers.get("user-agent")
     if parse_user_agent(raw_ua).device in ("mobile", "tablet"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=DESKTOP_ONLY)
-    _enforce_ip_window(request, settings)
     student_no = body.student_no  # schema 层已 strip + 禁控制字符
     if hit_rate_limit(
         f"acm:rl:checkin:{request_client_ip(request)}:{student_no}",

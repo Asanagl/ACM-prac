@@ -9,7 +9,7 @@ import {
   type PublicSession,
 } from '@/api/checkin'
 import { apiErrorDetail } from '@/api/errors'
-import { getDeviceId, isMobileOrTabletUA, requestLocation } from '@/utils/device'
+import { degradeGeoReport, getDeviceId, isMobileOrTabletUA, requestLocation } from '@/utils/device'
 
 // 公开页:成员无账号,凭 签到码 + 学号 签到(路由守卫与 401 拦截均已豁免本页)
 const route = useRoute()
@@ -55,7 +55,8 @@ async function onSubmit() {
   try {
     // 定位只在点击提交后(用户手势内)申请,且无论授权/拒绝/超时/不支持都不阻塞签到:
     // requestLocation 永远 resolve,最长等 5 秒
-    const geo = await requestLocation()
+    // 越界数值降级为「不可用」,避免被后端 422 拒绝(定位问题不能阻塞签到)
+    const geo = degradeGeoReport(await requestLocation())
     const client: ClientInfo = { device_id: getDeviceId(), ...geo }
     const { data } = await submitCheckin(code.value.trim(), studentNo.value.trim(), client)
     try {
@@ -155,7 +156,7 @@ async function onSubmit() {
       <p class="mt-4 text-xs leading-relaxed text-gray-500" data-test="privacy-notice">
         <b>隐私说明:</b>为核对签到真实性,点击签到时会记录你的设备信息(系统与浏览器)、网络
         IP、一个保存在本浏览器里的随机设备标识,以及你授权后的大致位置(电脑上的定位通常只能精确到数百米甚至数公里,仅供参考)。
-        仅协会管理员可以查看,管理员可随时清除。<b>不授权定位也能正常签到。</b>
+        仅协会管理员可以查看,并可随时从本系统中清除。<b>不授权定位也能正常签到。</b>
       </p>
     </form>
   </main>

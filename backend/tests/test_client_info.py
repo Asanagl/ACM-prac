@@ -1,7 +1,7 @@
 """issue #15:签到端信息记录 + 强制电脑签到 + 共用设备标记 + 一键清除。
 
-测试里 TestClient 的来源 IP 恒为 "testclient"(同一个),所以"不同 IP"的场景无法在这里构造;
-IP 维度只验证"同 IP 的人数统计"与"同 IP 不构成共用设备"。
+来源 IP:默认所有 testclient 请求都来自 "testclient";需要不同 IP 时用
+`TestClient(app, client=("10.1.1.1", 1111))` 单独构造(Starlette 支持 client 参数)。
 """
 
 import json
@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
+from app.core.config import get_settings
 from app.db.session import get_session_factory
 from app.models.checkin import Checkin
 
@@ -528,3 +529,111 @@ def test_device_id_is_stored_lowercase_so_case_does_not_split_one_device(client,
     rows = _rows(client, auth, sid)
     assert {r["device_id"] for r in rows} == {did}
     assert [r["shared_device_count"] for r in rows] == [2, 2]
+
+
+# ---------- 审阅 PR #17 回归:M1 / M2 / M4 ----------
+
+
+def test_long_browser_version_does_not_500(client, auth, one) -> None:
+    """构造的 UA 可以让解析出的 browser 超过列宽(48):不能因此给公开端点 500。
+
+    500 还会成为「学号是否存在/活跃」的旁路信号(有效码+无效学号=404,有效码+有效学号=500)。
+    """
+    no, code, sid = one
+    ua = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/" + "9" * 60 + " Safari/537.36"
+    )
+    r = _checkin(client, code, no, ua=ua, info=_client_info())
+    assert r.status_code == 200
+    row = _rows(client, auth, sid)[0]
+    assert row["browser"] is not None
+    assert len(row["browser"]) <= 48
+    # 已签到后用同一个 UA 重试:仍然是 200 duplicate,而不是 500
+    assert _checkin(client, code, no, ua=ua, info=_client_info()).status_code == 200
+    # 有效码 + 不存在的学号仍然是 404(不能被 500 取代,否则成为枚举旁路)
+    assert _checkin(client, code, "no-such-student", ua=ua, info=_client_info()).status_code == 404
+
+
+def test_very_long_user_agent_is_truncated_not_500(client, auth, one) -> None:
+    """2KB 的 UA 必须被截断到列宽 512,而不是 DataError → 500(变异 B20 证明 sanitize 是必需的)。"""
+    no, code, sid = one
+    ua = DESKTOP + " " + "A" * 2000
+    assert _checkin(client, code, no, ua=ua, info=_client_info()).status_code == 200
+    row = _rows(client, auth, sid)[0]
+    assert len(row["user_agent"]) == 512
+
+
+def test_mobile_403_does_not_consume_per_student_checkin_quota(
+    client, auth, one, monkeypatch
+) -> None:
+    """被拒的手机请求不消耗「IP+学号」签到额度(否则一台手机把同 IP 电脑用户的额度挤掉)。
+
+    conftest 把默认限流调到 1000,所以这里必须显式调小,否则测试空转(审阅 M4)。
+    """
+    s = get_settings()
+    monkeypatch.setattr(s, "checkin_rate_limit", 2)
+    monkeypatch.setattr(s, "public_ip_rate_limit", 1000)
+    no, code, _ = one
+    for _ in range(10):
+        assert _checkin(client, code, no, ua=IPHONE).status_code == 403
+    assert _checkin(client, code, no, info=_client_info()).status_code == 200
+
+
+def test_mobile_403_counts_toward_global_ip_window(client, auth, one, monkeypatch) -> None:
+    """被拒的手机请求【计入】全局 IP 窗口:否则手机 UA 成了不限量的请求/解析通道。
+
+    代价是同 NAT 下手机误操作会消耗少量共享额度;默认 120/min 下可接受(取舍见 README)。
+    """
+    s = get_settings()
+    monkeypatch.setattr(s, "checkin_rate_limit", 1000)
+    monkeypatch.setattr(s, "public_ip_rate_limit", 3)
+    no, code, _ = one
+    for _ in range(3):
+        assert _checkin(client, code, no, ua=IPHONE).status_code == 403
+    assert _checkin(client, code, no, info=_client_info()).status_code == 429
+
+
+def test_clear_audit_log_is_emitted_with_default_logging(client, auth, caplog) -> None:
+    """清除的审计日志必须在【默认日志配置】下真的输出。
+
+    此前用 logger.info,而应用没有 logging 配置、root 级别是 WARNING,日志一条都不落盘;
+    测试却用 caplog.at_level(INFO) 人为抬高级别,因而空转(审阅 M2)。
+    """
+    code, sid = _session(client, auth)
+    _fill(client, auth, ["9100201"], code)
+    caplog.clear()
+    assert client.post(f"/api/sessions/{sid}/client-info:clear", headers=auth).status_code == 200
+    audit = [r for r in caplog.records if r.name == "acm.audit"]
+    assert audit, "默认日志级别下没有输出 acm.audit 的清除审计日志"
+    assert str(sid) in audit[0].getMessage()
+
+
+def test_different_client_ips_are_stored_and_not_shared(app, client) -> None:
+    """来源 IP 能真正区分(此前注释声称无法构造,导致这一维度没有测试)。"""
+    from fastapi.testclient import TestClient
+
+    c1 = TestClient(app, client=("10.1.1.1", 1111))
+    c2 = TestClient(app, client=("10.2.2.2", 2222))
+    tok = c1.post("/api/auth/login", json={"password": PASSWORD}).json()["access_token"]
+    h = {"Authorization": f"Bearer {tok}"}
+    for no in ("9100101", "9100102"):
+        assert (
+            c1.post(
+                "/api/members",
+                headers=h,
+                json={"student_no": no, "name": "甲", "class_name": "班"},
+            ).status_code
+            == 201
+        )
+    sess = c1.post("/api/sessions", headers=h, json={"title": "IP 维度"}).json()
+    for c, no in ((c1, "9100101"), (c2, "9100102")):
+        r = c.post(
+            "/api/public/checkins",
+            json={"code": sess["code"], "student_no": no, "client": _client_info()},
+            headers={"User-Agent": DESKTOP},
+        )
+        assert r.status_code == 200
+    rows = c1.get(f"/api/sessions/{sess['id']}/checkins", headers=h).json()["items"]
+    assert {r["ip"] for r in rows} == {"10.1.1.1", "10.2.2.2"}
+    assert [r["shared_ip_count"] for r in rows] == [1, 1]

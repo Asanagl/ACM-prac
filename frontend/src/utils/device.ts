@@ -76,6 +76,24 @@ export type GeoReport =
   | { geo_status: 'denied' | 'unavailable' | 'timeout' | 'unsupported' }
 
 /**
+ * 浏览器给出的数值可能超出后端校验范围(精度 >1000km、坐标越界、负数)。
+ * 原样上报会让签到被 422 拒绝,与「定位问题绝不阻塞签到」相悖 → 降级为「不可用」,不带坐标。
+ * 阈值与 backend/app/schemas/checkin.py 一致。
+ */
+export function degradeGeoReport(g: GeoReport): GeoReport {
+  if (g.geo_status !== 'granted') return g
+  const ok =
+    Number.isFinite(g.geo_lat) &&
+    Math.abs(g.geo_lat) <= 90 &&
+    Number.isFinite(g.geo_lng) &&
+    Math.abs(g.geo_lng) <= 180 &&
+    Number.isFinite(g.geo_accuracy_m) &&
+    g.geo_accuracy_m >= 0 &&
+    g.geo_accuracy_m <= 1_000_000
+  return ok ? g : { geo_status: 'unavailable' }
+}
+
+/**
  * 申请一次定位。【永远 resolve,永不 reject,永不无限挂起】:
  * 浏览器可能卡在权限弹窗而不回调,所以自己再设一个定时器兜底;超时后浏览器迟到的回调被忽略。
  * 必须在用户手势(点击提交)内调用,否则部分浏览器直接拒绝弹窗。

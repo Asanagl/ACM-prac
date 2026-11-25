@@ -252,4 +252,21 @@ describe('上报客户端信息', () => {
     await flushPromises()
     expect(w.get('[role="status"]').text()).toContain('你已签过到')
   })
+  it('【浏览器给出越界精度】降级为 unavailable,不阻塞签到,也不发会被 422 的坐标', async () => {
+    setGeo({
+      getCurrentPosition: (ok: PositionCallback) =>
+        ok({
+          coords: { latitude: 31.2, longitude: 121.4, accuracy: 2_000_000 },
+        } as GeolocationPosition),
+    } as unknown as Geolocation)
+    const w = mount(CheckinView)
+    await fill(w)
+    await submit(w)
+    await flushPromises()
+    expect(submitCheckin).toHaveBeenCalledTimes(1)
+    const client = submitCheckin.mock.calls[0]![2]
+    expect(client.geo_status).toBe('unavailable')
+    expect(client).not.toHaveProperty('geo_lat')
+    expect(w.get('[role="status"]').text()).toContain('签到成功')
+  })
 })

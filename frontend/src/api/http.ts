@@ -16,9 +16,27 @@ const http = axios.create({
   timeout: 10000,
 })
 
+// 浏览器「阻止所有 Cookie/存储」时 localStorage 读写会抛 SecurityError。
+// 这里读不到就当作没有 token:请求照常发出(由后端 401 决定),而不是让所有请求在拦截器里被拒。
+function safeGet(key: string): string | null {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function safeRemove(key: string): void {
+  try {
+    localStorage.removeItem(key)
+  } catch {
+    /* 存储不可用:没有可清除的东西 */
+  }
+}
+
 // 请求拦截:自动注入 JWT
 http.interceptors.request.use((config) => {
-  const token = localStorage.getItem(TOKEN_KEY)
+  const token = safeGet(TOKEN_KEY)
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
   }
@@ -36,8 +54,8 @@ http.interceptors.response.use(
     const isLoginCall = url.endsWith('/auth/login')
     const onPublicPage = PUBLIC_PAGES.some((p) => window.location.pathname.startsWith(p))
     if (status === 401 && !isLoginCall && !onPublicPage) {
-      localStorage.removeItem(TOKEN_KEY)
-      localStorage.removeItem(EXPIRES_KEY)
+      safeRemove(TOKEN_KEY)
+      safeRemove(EXPIRES_KEY)
       const next = encodeURIComponent(window.location.pathname + window.location.search)
       window.location.assign(`/login?next=${next}`)
     }

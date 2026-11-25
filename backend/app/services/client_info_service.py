@@ -30,17 +30,22 @@ _CLIENT_COLUMNS = (
 _MAX_IP_LEN = 45  # IPv6 文本最长 45
 
 
+def _clip(text: str | None, width: int) -> str | None:
+    return None if text is None else text[:width]
+
+
 def build_client_columns(client: ClientInfo | None, ip: str, raw_ua: str | None) -> dict:
     """签到入库时附带的客户端列。client 为 None(旧客户端/压测脚本)→ 空字典,什么都不记。"""
     if client is None:
         return {}
     parsed = parse_user_agent(raw_ua)
     return {
+        # 每列都按列宽截断:解析结果来自不可信输入,任何一处超出列宽都会变成未处理 500
         "ip": ip[:_MAX_IP_LEN] if ip else None,
         "user_agent": sanitize_user_agent(raw_ua),
-        "os": parsed.os,
-        "browser": parsed.browser,
-        "device_id": client.device_id,
+        "os": _clip(parsed.os, 32),
+        "browser": _clip(parsed.browser, 48),
+        "device_id": _clip(client.device_id, 36),
         # 4 位小数约 11 米:数据最小化,判断"是否在教室"不需要更高精度。四舍五入而非截断
         "geo_lat": None if client.geo_lat is None else round(client.geo_lat, 4),
         "geo_lng": None if client.geo_lng is None else round(client.geo_lng, 4),
@@ -96,6 +101,8 @@ def clear_client_info(db: OrmSession, session_id: int) -> int:
     )
     cleared = db.execute(stmt).rowcount
     db.commit()
-    # 审计日志只记场次 id 与条数,绝不记 IP / 设备标识 / 坐标等个人信息
-    logger.info("client-info cleared: session_id=%s cleared=%s", session_id, cleared)
+    # 审计日志只记场次 id 与条数,绝不记 IP / 设备标识 / 坐标等个人信息。
+    # 用 warning 而不是 info:应用没有配置 logging、root 级别是 WARNING,info 一条都不会输出
+    # (审阅 M2;改用 info 需同时在启动时配置日志级别)
+    logger.warning("client-info cleared: session_id=%s cleared=%s", session_id, cleared)
     return cleared

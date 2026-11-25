@@ -27,8 +27,11 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 # 顺序敏感:Android 的 UA 里也有 "Linux",iPad/iPhone 的 UA 里也有 "Mac OS X",
 # 必须先判移动端,否则会把安卓平板、iPhone 当成电脑放行。
-_IPAD = re.compile(r"iPad|Tablet|PlayBook|Silk/|Kindle")
-_PHONE = re.compile(r"iPhone|iPod|Windows Phone|IEMobile|BlackBerry|BB10|Opera Mini|Mobi", re.I)
+# "Tablet PC" 是 Windows PC 上的旧 IE 组件名,整机是电脑 → 用负向前瞻排除
+_IPAD = re.compile(r"iPad|Tablet(?! PC)|PlayBook|Silk/|Kindle")
+_PHONE = re.compile(
+    r"iPhone|iPod|Windows Phone|IEMobile|BlackBerry|BB10|Opera Mini|Mobi|Sailfish", re.I
+)
 _ANDROID = re.compile(r"Android")
 _DESKTOP = re.compile(r"Windows NT|Macintosh|X11|CrOS|Linux|FreeBSD|OpenBSD|NetBSD")
 
@@ -68,6 +71,9 @@ def _os_name(ua: str, device: DeviceClass) -> str | None:
         return None
     if re.search(r"iPhone|iPad|iPod", ua):
         return "iOS"
+    # Windows Phone 的兼容 UA 里带 "Android 6.0.1;":必须先判,否则系统被标成 Android
+    if "Windows Phone" in ua:
+        return "Windows"
     if "Android" in ua:
         return "Android"
     if "Windows" in ua:
@@ -83,13 +89,18 @@ def _os_name(ua: str, device: DeviceClass) -> str | None:
 
 # 顺序敏感:Edge/Opera 的 UA 同时含 "Chrome/" 与 "Safari/",必须先于 Chrome 判断;
 # Chrome 的 UA 含 "Safari/",必须先于 Safari。
+# 版本号严格限 1–6 位:不限制的话,构造 60 位版本号会让解析结果超出 browser 列宽(48),
+# 写入时 PostgreSQL 报 StringDataRightTruncation → 公开签到端点 500(审阅 M1)
+_V = r"(\d{1,6})"
 _BROWSERS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("WeChat", re.compile(r"MicroMessenger/(\d+)")),
-    ("Edge", re.compile(r"Edg(?:e|A|iOS)?/(\d+)")),
-    ("Opera", re.compile(r"OPR/(\d+)")),
-    ("Firefox", re.compile(r"Firefox/(\d+)")),
-    ("Chrome", re.compile(r"Chrome/(\d+)")),
-    ("Safari", re.compile(r"Version/(\d+)[^ ]* (?:Mobile/\S+ )?Safari/")),
+    # 企业微信的 UA 同时含 wxwork 与 MicroMessenger,先判
+    ("WeCom", re.compile(r"wxwork/" + _V)),
+    ("WeChat", re.compile(r"MicroMessenger/" + _V)),
+    ("Edge", re.compile(r"Edg(?:e|A|iOS)?/" + _V)),
+    ("Opera", re.compile(r"OPR/" + _V)),
+    ("Firefox", re.compile(r"Firefox/" + _V)),
+    ("Chrome", re.compile(r"Chrome/" + _V)),
+    ("Safari", re.compile(r"Version/" + _V + r"[^ ]* (?:Mobile/\S+ )?Safari/")),
 )
 
 
