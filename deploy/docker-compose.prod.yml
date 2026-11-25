@@ -75,7 +75,8 @@ services:
       # 限流:Phase 8 压测前必须同时放宽 CHECKIN_RATE_LIMIT 与 PUBLIC_IP_RATE_LIMIT
       CHECKIN_RATE_LIMIT: ${CHECKIN_RATE_LIMIT:-5}
       LOGIN_RATE_LIMIT: ${LOGIN_RATE_LIMIT:-5}
-      PUBLIC_IP_RATE_LIMIT: ${PUBLIC_IP_RATE_LIMIT:-120}
+      # 每次扫码签到约 2 个公开请求,校园 NAT 下共用同一 IP 额度;按现场人数 ×2 留余量
+      PUBLIC_IP_RATE_LIMIT: ${PUBLIC_IP_RATE_LIMIT:-600}
       DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
     ports:
