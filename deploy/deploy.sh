@@ -29,6 +29,10 @@ die()  { warn "$*"; exit 1; }
 
 # 已经改动过线上(构建/迁移/启动)之后的失败:回退后端再退出
 rollback_backend() {
+  if [ "$BACKEND_TOUCHED" -eq 0 ]; then
+    warn "失败发生在改动后端之前,现有后端保持运行(不回退、不停止)"
+    return 0
+  fi
   if [ -n "$PREV_IMAGE" ]; then
     warn "回退后端到 $PREV_IMAGE"
     docker tag "$PREV_IMAGE" acm-backend:latest
@@ -45,6 +49,9 @@ rollback_backend() {
 die_rb() { warn "$*"; rollback_backend; exit 1; }
 
 PREV_IMAGE=""
+# 只有真正动过运行中的后端(up -d)之后才允许回退/停止;
+# 升级早期(基线、启动数据服务、备份)失败时 PREV_IMAGE 仍为空,不能因此停掉正在服务的老后端
+BACKEND_TOUCHED=0
 health_of() {
   docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$1" 2>/dev/null || echo missing
 }
@@ -85,6 +92,11 @@ pg_val=$(grep -E '^PG_PASSWORD=' "$ENV_FILE" | head -1 | cut -d= -f2-)
 case "$pg_val" in
   *[!A-Za-z0-9._-]*) die "PG_PASSWORD 只能包含字母数字和 . _ -(请用 openssl rand -hex 32 生成)" ;;
 esac
+# 三个值都会经过 Compose 插值:含 $ 会被改写
+for k in PG_PASSWORD JWT_SECRET ADMIN_PASSWORD; do
+  v=$(grep -E "^${k}=" "$ENV_FILE" | head -1 | cut -d= -f2-)
+  case "$v" in *'$'*) die "$k 含有 \$,会被 Compose 插值改写(请用 openssl rand -hex 32)" ;; esac
+done
 "${COMPOSE[@]}" config -q || die "compose 配置校验失败"
 
 log "部署产物静态检查(deploy/check.sh)"
@@ -169,6 +181,7 @@ rm -f "$tmp_env"
 
 # ---------------- 后端 ----------------
 log "更新后端容器"
+BACKEND_TOUCHED=1
 "${COMPOSE[@]}" up -d --no-deps acm-backend
 wait_healthy acm-backend 90 || die_rb "acm-backend 未就绪(看 docker logs acm-backend)"
 
@@ -205,8 +218,11 @@ port_lines=$(ss -ltn "sport = :8000" | tail -n +2)
 [ -n "$port_lines" ] || die "8000 端口没有在监听"
 if printf '%s\n' "$port_lines" | awk '{print $4}' | grep -qv '^127\.0\.0\.1:8000$'; then
   # 红线违规:先停止后端,避免把对外暴露的端口留在运行中;此场景不做镜像回退(回退同样会暴露)
-  "${COMPOSE[@]}" stop acm-backend >/dev/null 2>&1 || true
-  die "8000 端口绑定不止 127.0.0.1,已停止后端:$port_lines"
+  if "${COMPOSE[@]}" stop acm-backend >/dev/null 2>&1; then
+    die "8000 端口绑定不止 127.0.0.1,已停止后端:$port_lines"
+  else
+    die "8000 端口绑定不止 127.0.0.1,且【停止后端失败】,后端仍可能对外暴露:$port_lines"
+  fi
 fi
 
 if [ -f "$CADDY_SITE" ]; then

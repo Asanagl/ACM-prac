@@ -63,7 +63,7 @@ docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod \
 # 1) 先停后端,避免恢复期间写库
 docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod stop acm-backend
 # 2) 恢复;出错立即停止(不要带着半恢复状态继续)
-gunzip -c /var/backups/acm/acm-<时间戳>.sql.gz | \
+gunzip -c /var/backups/acm/auto-acm-<时间戳>.sql.gz | \
   docker exec -i acm-postgres psql -v ON_ERROR_STOP=1 -U acm -d acm
 # 3) 起后端并确认就绪
 docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod start acm-backend
@@ -71,7 +71,7 @@ curl -fsS http://127.0.0.1:8000/api/health/ready
 ```
 
 恢复前建议再备份一次“当前”(哪怕是坏的)状态,便于事后取证。
-`/var/backups/acm/` 只保留最近 10 份,旧的按需手动归档。
+`/var/backups/acm/auto-acm-*.sql.gz` 只自动保留最近 10 份;手工备份(其它文件名)不会被脚本清理。
 
 ## 6. 应急:强制所有管理员重新登录
 
