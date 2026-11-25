@@ -283,6 +283,7 @@ describe('扫码预填(issue #18)', () => {
     expect((w.find('#code').element as HTMLInputElement).value).toBe('ABCD2345')
     await vi.advanceTimersByTimeAsync(300)
     await flushPromises()
+    expect(fetchPublicSession).toHaveBeenCalledTimes(1)
     expect(fetchPublicSession).toHaveBeenCalledWith('ABCD2345')
     expect(w.text()).toContain('周三训练')
     expect(w.text()).toContain('签到中')
@@ -314,10 +315,61 @@ describe('扫码预填(issue #18)', () => {
     const w = mount(CheckinView)
     await vi.advanceTimersByTimeAsync(300)
     await flushPromises()
+    expect(fetchPublicSession).toHaveBeenCalledTimes(1) // 查询确实发生(否则本用例空转)
     expect(w.find('[role="status"]').exists()).toBe(false)
     await fill(w)
     await submit(w)
     await flushPromises()
     expect(submitCheckin).toHaveBeenCalledTimes(1)
+  })
+  it('【手机】预填不发起查询(手机本来就不能签到,不必消耗同 IP 的公开额度)', async () => {
+    vi.useFakeTimers()
+    setUA(IPHONE)
+    route.query = { code: 'ABCD2345' }
+    mount(CheckinView)
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(fetchPublicSession).not.toHaveBeenCalled()
+  })
+
+  it('预填值去空格、转大写并截断到 16 位', async () => {
+    vi.useFakeTimers()
+    route.query = { code: '  abcd2345  ' }
+    fetchPublicSession.mockResolvedValue({ data: { title: '周三训练', status: 'open' } })
+    const w = mount(CheckinView)
+    expect((w.find('#code').element as HTMLInputElement).value).toBe('ABCD2345')
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    expect(fetchPublicSession).toHaveBeenCalledWith('ABCD2345')
+  })
+
+  it('预填超长值:输入框截断到 16 位,并按截断后的值查询', async () => {
+    vi.useFakeTimers()
+    route.query = { code: 'A'.repeat(40) }
+    fetchPublicSession.mockResolvedValue({ data: { title: '周三训练', status: 'open' } })
+    const w = mount(CheckinView)
+    expect((w.find('#code').element as HTMLInputElement).value).toBe('A'.repeat(16))
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    expect(fetchPublicSession).toHaveBeenCalledWith('A'.repeat(16))
+  })
+
+  it('预填含非法字符(如 -):不发无意义查询(后端会 422)', async () => {
+    vi.useFakeTimers()
+    route.query = { code: 'ab-cd' }
+    mount(CheckinView)
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(fetchPublicSession).not.toHaveBeenCalled()
+  })
+
+  it('防抖还没到就卸载:不再发请求', async () => {
+    vi.useFakeTimers()
+    route.query = { code: 'ABCD2345' }
+    const w = mount(CheckinView)
+    w.unmount()
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(fetchPublicSession).not.toHaveBeenCalled()
   })
 })

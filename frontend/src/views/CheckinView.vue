@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 import {
@@ -13,7 +13,12 @@ import { degradeGeoReport, getDeviceId, isMobileOrTabletUA, requestLocation } fr
 
 // 公开页:成员无账号,凭 签到码 + 学号 签到(路由守卫与 401 拦截均已豁免本页)
 const route = useRoute()
-const code = ref(typeof route.query.code === 'string' ? route.query.code.toUpperCase() : '')
+// 预填值来自 URL,可能带空格/超长/非法字符:统一去空格、转大写并截断到后端允许的 16 位
+const CODE_RE = /^[A-Za-z0-9]{4,16}$/
+function normalizeCode(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim().toUpperCase().slice(0, 16) : ''
+}
+const code = ref(normalizeCode(route.query.code))
 // 隐私模式 / 禁用存储时 localStorage 可能抛错,不能因此让签到页白屏
 function readLastStudentNo(): string {
   try {
@@ -40,7 +45,9 @@ watch(
     sessionInfo.value = null
     window.clearTimeout(timer)
     const c = v.trim().toUpperCase()
-    if (c.length < 4) return
+    // 手机/平板不能签到,不必替它查询(也避免占用同 IP 的公开端点额度);
+    // 格式非法的码不发无意义请求(后端只会 422)
+    if (mobileBlocked || !CODE_RE.test(c)) return
     timer = window.setTimeout(async () => {
       try {
         const { data } = await fetchPublicSession(c)
@@ -52,6 +59,9 @@ watch(
   },
   { immediate: true },
 )
+
+// 防抖定时器属于组件,卸载时必须清掉:否则「扫码后立刻离开」还会打出一次请求
+onUnmounted(() => window.clearTimeout(timer))
 
 async function onSubmit() {
   if (mobileBlocked || busy.value || !code.value.trim() || !studentNo.value.trim()) return
