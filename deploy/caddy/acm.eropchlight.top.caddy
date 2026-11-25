@@ -1,0 +1,41 @@
+# ACM 训练管理系统 —— Caddy 站点块(独立文件,由主 Caddyfile 的一行 import 引入)
+# 放到 /etc/caddy/conf.d/acm.eropchlight.top.caddy;接入步骤见 deploy/CADDY.md。
+# 前提:Cloudflare 里 acm 记录是 A 记录且「DNS only(灰云)」——橙云会让来源 IP 全部变成
+# Cloudflare 边缘地址,签到 IP 记录与按 IP 限流都会失真。
+#
+# 证书:Caddy 自动申请与续期(HTTP-01 / TLS-ALPN),不需要 certbot。
+acm.eropchlight.top {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options DENY
+		-Server
+	}
+
+	# 后端 API:只经由本机回环访问容器发布的端口
+	handle /api/* {
+		reverse_proxy 127.0.0.1:8000 {
+			# 用 Caddy 看到的直连地址【覆盖】客户端自带的 X-Forwarded-For。
+			# Caddy 默认是“追加”;显式覆盖让头保持干净,不依赖下游如何选择地址
+			# (uvicorn 从右往左取第一个不可信地址),也避免其它消费者误读客户端自报值。
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	# 前端静态文件:Vue SPA,未知路径回退到 index.html
+	handle {
+		root * /srv/acm/frontend
+		try_files {path} /index.html
+		file_server
+	}
+
+	# 构建产物带内容哈希,可长缓存
+	@assets path /assets/*
+	header @assets Cache-Control "public, max-age=31536000, immutable"
+
+	# 访问日志进 systemd journal(不额外写文件,避免权限问题)
+	log
+}

@@ -4,7 +4,7 @@ import { safeGet, safeRemove } from '@/utils/storage'
 
 /**
  * 统一 axios 实例。
- * - baseURL 用同源相对路径 /api:开发期由 Vite 代理到 :8000,生产由 Nginx 反代,前端无需感知环境
+ * - baseURL 用同源相对路径 /api:开发期由 Vite 代理到 :8000,生产由 Caddy 反代,前端无需感知环境
  * - token 存 localStorage(单管理员 MVP,接受 XSS 面换实现简单;权衡与禁令见 CLAUDE.md 架构决策 5)
  */
 export const TOKEN_KEY = 'acm_token'

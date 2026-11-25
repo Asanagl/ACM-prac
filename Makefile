@@ -4,7 +4,7 @@
 COMPOSE := docker compose -f docker-compose.dev.yml
 
 .PHONY: dev-up dev-down backend-install backend frontend-install frontend \
-        test lint format migrate revision loadtest loadtest-prepare loadtest-cleanup
+        test lint format migrate revision loadtest loadtest-prepare loadtest-cleanup check-deploy
 
 # 压测参数(可按需覆盖:make loadtest CODE=XXXX C=100 N=3000)
 URL ?= http://127.0.0.1:8000
@@ -56,3 +56,7 @@ loadtest:
 
 loadtest-cleanup:
 	cd backend && .venv/bin/python scripts/loadtest.py cleanup --base-url $(URL) --code $(CODE)
+
+# 部署产物的本地静态检查(不需要服务器,不启动容器)
+check-deploy:
+	bash deploy/check.sh

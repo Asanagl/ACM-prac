@@ -1,6 +1,6 @@
 # 校 ACM 协会训练管理系统
 
-签到 + 抽签 + 数据看板 —— Vue3 + FastAPI + PostgreSQL + Redis 全栈 MVP,真实部署(Nginx 反代 + HTTPS)。
+签到 + 抽签 + 数据看板 —— Vue3 + FastAPI + PostgreSQL + Redis 全栈 MVP,真实部署(Docker Compose + Caddy 自动 HTTPS)。
 
 > 项目按阶段交付中(P0 骨架 → P8 部署与压测)。架构决策、开发约定与服务器红线见 [CLAUDE.md](./CLAUDE.md)。
 
@@ -104,7 +104,18 @@ CHECKIN_RATE_LIMIT=1000000 PUBLIC_IP_RATE_LIMIT=1000000 uvicorn app.main:app --w
 
 ## 部署
 
-(Phase 7/8 完善:`deploy/` 产物说明、certbot 步骤、回滚步骤)
+全栈 Docker Compose(`acm-postgres` / `acm-redis` / `acm-backend`,只绑 127.0.0.1)+ 服务器上已有的
+**Caddy** 反代并自动签发 HTTPS(前端静态文件也由 Caddy 托管)。不需要 nginx,也不需要 certbot。
+
+| 文档 | 内容 |
+|---|---|
+| [`deploy/README.md`](deploy/README.md) | 总览、首次部署顺序、**部署前后 Hydro 核对清单**、容量公式、压测前必读 |
+| [`deploy/INSTALL.md`](deploy/INSTALL.md) | 安装 Docker、镜像源、目录、`.env.prod` |
+| [`deploy/CADDY.md`](deploy/CADDY.md) | 接入 `acm.eropchlight.top`(独立站点文件 + 一行 `import`)、来源 IP 验证 |
+| [`deploy/deploy.sh`](deploy/deploy.sh) | 幂等部署脚本(预检 → 基线 → 备份 → 构建 → 迁移 → 健康检查 → 失败回退) |
+| [`deploy/ROLLBACK.md`](deploy/ROLLBACK.md) | 回退镜像/前端/数据库与应急登出 |
+
+所有命令由维护者本人在服务器上执行。真实部署与 100 并发压测结果见下一节(Phase 8 补齐)。
 
 ## 压测真实数据
 

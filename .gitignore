@@ -24,3 +24,6 @@ dist/
 
 # Claude Code 个人配置(权限白名单等,仅本机,不进仓库)
 .claude/settings.local.json
+
+# 部署用的示例环境文件(其余 .env.* 仍忽略)
+!deploy/.env.prod.example
