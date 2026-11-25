@@ -10,16 +10,27 @@
 cd <仓库根>
 git checkout main && git pull --ff-only
 cd frontend && pnpm install --frozen-lockfile && pnpm build && cd ..
-tar --exclude=frontend/node_modules --exclude=backend/.venv -czf /tmp/acm-deploy.tgz .
+tar --exclude=./frontend/node_modules --exclude=./backend/.venv \
+    --exclude='*/.env' --exclude='*/.env.*' --exclude='./.env' --exclude='./.env.*' \
+    --exclude='*/.claude' --exclude='./.claude' \
+    -czf /tmp/acm-deploy.tgz .
 ```
 
 包含 `.git`(`deploy.sh` 用它做镜像 tag,`check.sh` 要求是 git 仓库);不含 `node_modules` 与后端 venv。
+**必须保留上面这些排除项**:`tar` 不读 `.gitignore`,少了它们会把本机的 `backend/.env`、
+`deploy/.env.prod`、`.claude/` 以及 `.env.local`、`.env.production` 这类变体一起传上服务器。
+排除范围较宽,连 `deploy/.env.prod.example` 也不会带上——第 5 步会直接在服务器上生成 `.env.prod`,
+不需要示例文件。
 
 ## 1. 上传(只新建目录)🔒
 
 ```bash
 scp /tmp/acm-deploy.tgz root@<服务器>:/root/
-ssh root@<服务器> 'mkdir -p /root/XCPC-prac-png && tar -xzf /root/acm-deploy.tgz -C /root/XCPC-prac-png && cd /root/XCPC-prac-png && git log --oneline -1'
+ssh root@<服务器> 'mkdir -p /root/XCPC-prac-png && tar --no-same-owner -xzf /root/acm-deploy.tgz -C /root/XCPC-prac-png \
+  && rm -f /root/XCPC-prac-png/backend/.env /root/XCPC-prac-png/backend/.env.local /root/XCPC-prac-png/backend/.env.production \
+  && rm -rf /root/XCPC-prac-png/.claude \
+  && chown -R root:root /root/XCPC-prac-png && rm -f /root/acm-deploy.tgz \
+  && cd /root/XCPC-prac-png && git log --oneline -1'
 ```
 
 ## 2. 装 Docker **之前**记录基线 👀
@@ -60,11 +71,22 @@ docker tag docker.m.daocloud.io/library/redis:7-alpine redis:7-alpine'
 ## 5. 环境文件 🔒
 
 ```bash
-ssh root@<服务器> 'install -d -m 755 /srv/acm
-cd /root/XCPC-prac-png/deploy
-cp .env.prod.example .env.prod && chmod 600 .env.prod
-echo "把下面三个值分别填进 PG_PASSWORD / JWT_SECRET / ADMIN_PASSWORD(不要加引号):"
-openssl rand -hex 32; openssl rand -hex 32; openssl rand -hex 32'
+ssh root@<服务器> 'cd /root/XCPC-prac-png
+install -d -m 755 /srv/acm
+printf "PG_PASSWORD=\nJWT_SECRET=\nADMIN_PASSWORD=\n" > deploy/.env.prod && chmod 600 deploy/.env.prod
+python3 - <<PY
+import secrets, pathlib, re
+p = pathlib.Path("deploy/.env.prod")
+s = p.read_text()
+vals = {}
+for k in ("PG_PASSWORD", "JWT_SECRET", "ADMIN_PASSWORD"):
+    v = secrets.token_hex(32)
+    vals[k] = v
+    s = re.sub(rf"(?m)^{k}=.*$", f"{k}={v}", s, count=1)
+p.write_text(s); p.chmod(0o600)
+print("ADMIN_PASSWORD =", vals["ADMIN_PASSWORD"])
+print("^^^ 只显示这一次,立刻保存到密码管理器")
+PY'
 ```
 
 ## 6. 静态检查 + 首次部署 🔒
@@ -73,11 +95,17 @@ openssl rand -hex 32; openssl rand -hex 32; openssl rand -hex 32'
 ssh root@<服务器> 'cd /root/XCPC-prac-png && bash deploy/check.sh && bash deploy/deploy.sh'
 ```
 
-预期结尾 `完成。`。脚本会:记录基线 → 等 PG/Redis 健康 → 备份库(首次跳过) → 构建 →
-迁移 → 启动后端 → 等健康 → 安装前端 → 验证就绪与端口绑定 → 比对 Hydro。
+预期结尾 `完成。`。脚本会:记录基线 → 启动并等待 PG/Redis → 备份数据库(首次是对刚初始化的空库做快照) →
+构建镜像 → 迁移 → 启动后端并等健康 → 安装前端 → 验证就绪与 8000 端口绑定 → 比对 Hydro。
 此时 Caddy 尚未接入,会提示「首次部署属预期」。
 
-失败时脚本自动回退后端镜像,并按 `deploy/ROLLBACK.md` 处理。
+失败处理:
+- **回退**到上一镜像:构建之后发生的失败(迁移、后端健康、前端替换、就绪/公网验收)
+- **只停止**后端:8000 绑定违规(先停容器再退出,不做镜像回退——回退同样会暴露)
+- **不回退也不停止**:失败发生在改动后端之前(基线、启动数据服务、备份),现有后端保持运行
+- **不回退**:Hydro 状态码发生变化,必须停下来人工排查
+
+首次部署没有旧镜像,失败时停止刚启动的后端并中止。详细步骤见 `deploy/ROLLBACK.md`。
 
 ## 7. 接入 Caddy(对现有配置追加一行)🔒
 

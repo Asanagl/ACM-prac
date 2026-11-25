@@ -15,6 +15,16 @@
 
 Caddy 负责 TLS(自动签发与续期),因此**不需要 certbot,也不需要 nginx**。
 
+## 文档
+
+| 文件 | 内容 |
+|---|---|
+| `INSTALL.md` | 安装 Docker、镜像源、目录、`.env.prod`、装 Docker 前的基线 |
+| `CADDY.md` | 接入 `acm.eropchlight.top`、来源 IP 排查、回退 |
+| `PHASE8.md` | **逐步执行清单**(部署 → Caddy → 验收 → 压测 → 收尾) |
+| `check.sh` | 本地静态检查(`make check-deploy`) |
+| `ROLLBACK.md` | 回退镜像 / 前端 / 数据库 |
+
 ## 首次部署顺序
 
 1. 按 `INSTALL.md` 装 Docker、拉基础镜像、建目录、写 `deploy/.env.prod`(**装 Docker 前先记录基线**)
@@ -50,7 +60,8 @@ cd frontend && pnpm build    # 前端有变更时
 cd .. && bash deploy/deploy.sh
 ```
 
-只改后端时可加 `--skip-frontend`。失败会自动回退到上一镜像(见 `ROLLBACK.md`)。
+只改后端时可加 `--skip-frontend`。构建之后的失败会回退到上一镜像;8000 绑定违规只停止后端;
+改动后端之前的失败保持现有后端运行;Hydro 状态变化不回退、直接中止。详见 `ROLLBACK.md`。
 
 ## 部署前后核对清单(证明 Hydro 未受影响)
 
@@ -92,7 +103,7 @@ lru_cache 冷启动竞态在 40 线程下创建 40 个引擎,已修)。
 ## 磁盘保留策略
 
 每次部署会留下:上一镜像 `acm-backend:prev-*`、旧前端 `/srv/acm/frontend.old-*`、数据库备份
-`/var/backups/acm/acm-*.sql.gz`(脚本只自动保留最近 10 份)。镜像与前端目录**不会**自动清理,
+`/var/backups/acm/auto-acm-*.sql.gz`(脚本只自动保留最近 10 份**自己的**备份,手工备份不会被动)。镜像与前端目录**不会**自动清理,
 磁盘紧张时手动删旧(`docker rmi acm-backend:prev-<时间戳>`、删除自己确认过的 `.old-*` 与
 `/srv/acm/frontend.new-*`,后者只在替换中途失败时残留)。
 
