@@ -1,5 +1,7 @@
 import axios from 'axios'
 
+import { safeGet, safeRemove } from '@/utils/storage'
+
 /**
  * 统一 axios 实例。
  * - baseURL 用同源相对路径 /api:开发期由 Vite 代理到 :8000,生产由 Nginx 反代,前端无需感知环境
@@ -16,9 +18,10 @@ const http = axios.create({
   timeout: 10000,
 })
 
+// 安全读写 localStorage(隐私模式下会抛错,见 utils/storage.ts)
 // 请求拦截:自动注入 JWT
 http.interceptors.request.use((config) => {
-  const token = localStorage.getItem(TOKEN_KEY)
+  const token = safeGet(TOKEN_KEY)
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
   }
@@ -36,8 +39,8 @@ http.interceptors.response.use(
     const isLoginCall = url.endsWith('/auth/login')
     const onPublicPage = PUBLIC_PAGES.some((p) => window.location.pathname.startsWith(p))
     if (status === 401 && !isLoginCall && !onPublicPage) {
-      localStorage.removeItem(TOKEN_KEY)
-      localStorage.removeItem(EXPIRES_KEY)
+      safeRemove(TOKEN_KEY)
+      safeRemove(EXPIRES_KEY)
       const next = encodeURIComponent(window.location.pathname + window.location.search)
       window.location.assign(`/login?next=${next}`)
     }

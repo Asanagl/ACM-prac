@@ -8,13 +8,15 @@ from app.core.deps import PgId, require_admin
 from app.db.session import get_db, releases_db_connection
 from app.models.checkin import Checkin
 from app.schemas.session import (
+    CheckinOut,
     CheckinPage,
+    ClientInfoClearOut,
     SessionCreate,
     SessionOut,
     SessionPage,
     SessionPatch,
 )
-from app.services import session_service
+from app.services import client_info_service, session_service
 
 router = APIRouter(
     prefix="/api/sessions",
@@ -110,4 +112,19 @@ def list_checkins(
         .scalars()
         .all()
     )
-    return CheckinPage(items=list(rows), total=total, page=page, size=size)
+    by_device, by_ip = client_info_service.shared_counts(db, session_id, list(rows))
+    items = []
+    for r in rows:
+        item = CheckinOut.model_validate(r)
+        item.shared_device_count = by_device.get(r.device_id) if r.device_id else None
+        item.shared_ip_count = by_ip.get(r.ip) if r.ip else None
+        items.append(item)
+    return CheckinPage(items=items, total=total, page=page, size=size)
+
+
+@router.post("/{session_id}/client-info:clear", response_model=ClientInfoClearOut)
+@releases_db_connection
+def clear_client_info(session_id: PgId, db: OrmSession = Depends(get_db)) -> ClientInfoClearOut:
+    """一键清除本场次所有签到的设备/IP/位置信息(签到记录本身保留)。"""
+    session_service.get_session_or_404(db, session_id)
+    return ClientInfoClearOut(cleared=client_info_service.clear_client_info(db, session_id))

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint, func
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -33,3 +33,16 @@ class Checkin(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+    # ---- 签到端信息(issue #15)----
+    # 全部可空:存量行与「未带 client」的签到为 NULL(显示「未记录」),不回填。
+    # 这些是客户端自报 / 可伪造的线索,不是证据;只有管理端接口返回。
+    ip: Mapped[str | None] = mapped_column(String(45), nullable=True)  # IPv6 最长 45
+    user_agent: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    os: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    browser: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    device_id: Mapped[str | None] = mapped_column(String(36), nullable=True)  # 客户端随机 UUID
+    geo_lat: Mapped[float | None] = mapped_column(Float, nullable=True)  # 4 位小数(约 11 米)
+    geo_lng: Mapped[float | None] = mapped_column(Float, nullable=True)
+    geo_accuracy_m: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    geo_status: Mapped[str | None] = mapped_column(String(16), nullable=True)

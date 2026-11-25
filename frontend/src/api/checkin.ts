@@ -16,6 +16,19 @@ export function fetchPublicSession(code: string) {
   return http.get<PublicSession>(`/public/sessions/${encodeURIComponent(code)}`)
 }
 
-export function submitCheckin(code: string, studentNo: string) {
-  return http.post<CheckinResult>('/public/checkins', { code, student_no: studentNo })
+/** 签到页自报的客户端信息(issue #15)。缺省则后端不记录任何客户端信息 */
+export interface ClientInfo {
+  device_id: string
+  geo_status: 'granted' | 'denied' | 'unavailable' | 'timeout' | 'unsupported'
+  geo_lat?: number
+  geo_lng?: number
+  geo_accuracy_m?: number
+}
+
+export function submitCheckin(code: string, studentNo: string, client?: ClientInfo) {
+  return http.post<CheckinResult>('/public/checkins', {
+    code,
+    student_no: studentNo,
+    ...(client ? { client } : {}),
+  })
 }

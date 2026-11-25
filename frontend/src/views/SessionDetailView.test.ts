@@ -16,7 +16,13 @@ const { getSession, listCheckins, patchSession, regenerateCode } = vi.hoisted(()
   patchSession: vi.fn(),
   regenerateCode: vi.fn(),
 }))
-vi.mock('@/api/sessions', () => ({ getSession, listCheckins, patchSession, regenerateCode }))
+vi.mock('@/api/sessions', () => ({
+  getSession,
+  listCheckins,
+  patchSession,
+  regenerateCode,
+  clearClientInfo: vi.fn(),
+}))
 vi.mock('vue-router', () => ({ useRoute: () => ({ params: { id: '7' } }) }))
 vi.mock('@/components/AppLayout.vue', () => ({
   default: { name: 'AppLayout', template: '<div><slot /></div>' },
