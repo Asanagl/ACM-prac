@@ -33,20 +33,25 @@ const mobileBlocked = isMobileOrTabletUA(navigator.userAgent)
 
 // 输入签到码后防抖查询场次名,让成员提交前确认场次;查不到不打扰,提交时给统一错误
 let timer: number | undefined
-watch(code, (v) => {
-  sessionInfo.value = null
-  window.clearTimeout(timer)
-  const c = v.trim().toUpperCase()
-  if (c.length < 4) return
-  timer = window.setTimeout(async () => {
-    try {
-      const { data } = await fetchPublicSession(c)
-      if (code.value.trim().toUpperCase() === c) sessionInfo.value = data
-    } catch {
-      /* 查询失败静默,提交时统一报错 */
-    }
-  }, 300)
-})
+// immediate:扫码进入(?code=XXXX)时初始值也要查询一次,否则成员看不到场次标题(issue #18)
+watch(
+  code,
+  (v) => {
+    sessionInfo.value = null
+    window.clearTimeout(timer)
+    const c = v.trim().toUpperCase()
+    if (c.length < 4) return
+    timer = window.setTimeout(async () => {
+      try {
+        const { data } = await fetchPublicSession(c)
+        if (code.value.trim().toUpperCase() === c) sessionInfo.value = data
+      } catch {
+        /* 查询失败静默,提交时统一报错 */
+      }
+    }, 300)
+  },
+  { immediate: true },
+)
 
 async function onSubmit() {
   if (mobileBlocked || busy.value || !code.value.trim() || !studentNo.value.trim()) return

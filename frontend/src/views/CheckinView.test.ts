@@ -17,7 +17,9 @@ const { fetchPublicSession, submitCheckin } = vi.hoisted(() => ({
   submitCheckin: vi.fn(),
 }))
 vi.mock('@/api/checkin', () => ({ fetchPublicSession, submitCheckin }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }) }))
+// 用可变的 route 对象,便于单个用例模拟「扫码进入带 ?code=」
+const route = vi.hoisted(() => ({ query: {} as Record<string, string> }))
+vi.mock('vue-router', () => ({ useRoute: () => route }))
 
 import CheckinView from './CheckinView.vue'
 
@@ -59,6 +61,7 @@ async function fill(w: ReturnType<typeof mount>, code = 'ABCD2345', no = '202301
 const submit = (w: ReturnType<typeof mount>) => w.find('form').trigger('submit')
 
 beforeEach(() => {
+  route.query = {}
   vi.stubGlobal('localStorage', makeStorage())
   resetDeviceIdForTest()
   fetchPublicSession.mockReset().mockRejectedValue(new Error('no lookup in this test'))
@@ -268,5 +271,53 @@ describe('上报客户端信息', () => {
     expect(client.geo_status).toBe('unavailable')
     expect(client).not.toHaveProperty('geo_lat')
     expect(w.get('[role="status"]').text()).toContain('签到成功')
+  })
+})
+
+describe('扫码预填(issue #18)', () => {
+  it('带 ?code= 进入:无需任何输入就查询场次并显示标题与状态', async () => {
+    vi.useFakeTimers()
+    route.query = { code: 'abcd2345' }
+    fetchPublicSession.mockResolvedValue({ data: { title: '周三训练', status: 'open' } })
+    const w = mount(CheckinView)
+    expect((w.find('#code').element as HTMLInputElement).value).toBe('ABCD2345')
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    expect(fetchPublicSession).toHaveBeenCalledWith('ABCD2345')
+    expect(w.text()).toContain('周三训练')
+    expect(w.text()).toContain('签到中')
+  })
+
+  it('没有 ?code=:不查询', async () => {
+    vi.useFakeTimers()
+    const w = mount(CheckinView)
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(fetchPublicSession).not.toHaveBeenCalled()
+    expect((w.find('#code').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('预填的码太短(<4 位):不查询', async () => {
+    vi.useFakeTimers()
+    route.query = { code: 'AB' }
+    const w = mount(CheckinView)
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(fetchPublicSession).not.toHaveBeenCalled()
+    expect((w.find('#code').element as HTMLInputElement).value).toBe('AB')
+  })
+
+  it('预填查询失败:静默,不显示错误、不阻塞后续签到', async () => {
+    vi.useFakeTimers()
+    route.query = { code: 'ABCD2345' }
+    fetchPublicSession.mockRejectedValue(new Error('network'))
+    const w = mount(CheckinView)
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    expect(w.find('[role="status"]').exists()).toBe(false)
+    await fill(w)
+    await submit(w)
+    await flushPromises()
+    expect(submitCheckin).toHaveBeenCalledTimes(1)
   })
 })
