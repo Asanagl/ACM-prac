@@ -11,11 +11,14 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /**
  * 是否手机/平板。【仅作体验提示】,真正的拦截在服务端(app/core/useragent.py),
- * 这里的分类口径与之保持一致:先判移动端再判电脑——Android 的 UA 里也有 "Linux"。
+ * 这里的分类口径必须与之保持一致(两边都有同一语料的测试):
+ * 先判移动端再判电脑——Android 的 UA 里也有 "Linux";
+ * "Tablet PC" 是 Windows PC 的旧 IE 组件名,不是平板;
+ * Sailfish 的 UA 不含 Mobile,只有专门规则能识别。
  * 已知无法识别:iPadOS 默认 UA 与手机「请求桌面版」发送的就是电脑 UA。
  */
-const IPAD = /iPad|Tablet|PlayBook|Silk\/|Kindle/
-const PHONE = /iPhone|iPod|Windows Phone|IEMobile|BlackBerry|BB10|Opera Mini|Mobi/i
+const IPAD = /iPad|Tablet(?! PC)|PlayBook|Silk\/|Kindle/
+const PHONE = /iPhone|iPod|Windows Phone|IEMobile|BlackBerry|BB10|Opera Mini|Mobi|Sailfish/i
 const ANDROID = /Android/
 
 export function isMobileOrTabletUA(ua: string): boolean {

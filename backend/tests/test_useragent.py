@@ -197,10 +197,12 @@ WINDOWS_PHONE_UA = (
 WINDOWS_TABLET_PC = (
     "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1; Tablet PC 2.0; .NET CLR 1.1.4322)"
 )
+# 关键:这个 UA 【不含 Mobile】。带 Mobile 的 Sailfish 靠 Mobi 规则就能判为手机,
+# 那样删掉 Sailfish 规则的变异会存活,测试就是空转(复审指出)
 SAILFISH = (
-    "Mozilla/5.0 (Linux; U; Sailfish 3.4.0; Mobile; rv:45.0) Gecko/45.0 Firefox/45.0 "
-    "SailfishBrowser/1.0"
+    "Mozilla/5.0 (Linux; U; Sailfish 3.4.0; rv:45.0) Gecko/45.0 Firefox/45.0 SailfishBrowser/1.0"
 )
+SAILFISH_WITH_MOBILE = SAILFISH.replace("Sailfish 3.4.0;", "Sailfish 3.4.0; Mobile;")
 KINDLE_EREADER = (
     "Mozilla/5.0 (Linux; U; en-US) AppleWebKit/531.21.10 (KHTML, like Gecko) "
     "Version/3.0.4 Mobile/7B367 Safari/531.21.10 Kindle/3.0+"
@@ -221,12 +223,14 @@ def test_windows_tablet_pc_is_a_desktop_and_is_not_blocked() -> None:
 
 
 def test_sailfish_phone_is_mobile() -> None:
-    """Sailfish 的 UA 是 Linux 桌面形状(没有 Android/Mobile 之外的桌面标记),不能放行。"""
+    """Sailfish 的 UA 是 Linux 桌面形状,且【不含 Mobile】——只有 Sailfish 规则能识别。"""
     assert parse_user_agent(SAILFISH).device == "mobile"
+    assert parse_user_agent(SAILFISH_WITH_MOBILE).device == "mobile"
 
 
 def test_kindle_ereader_is_not_a_desktop() -> None:
-    """非 Android 的 Kindle 电子书只靠 'Kindle' 规则识别;删掉它会被当成 Linux 桌面放行。"""
+    """非 Android 的 Kindle 电子书:去掉 Kindle 规则后会落到 mobile(UA 里有 Mobile),
+    而期望是 tablet → 变异仍会被杀死。这条测的是「Kindle 必须优先于手机规则」。"""
     assert parse_user_agent(KINDLE_EREADER).device == "tablet"
 
 

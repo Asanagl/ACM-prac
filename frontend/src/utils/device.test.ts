@@ -35,11 +35,18 @@ describe('isMobileOrTabletUA(与后端 app/core/useragent.py 的分类口径一�
     'Mozilla/5.0 (Linux; Android 13; SM-X710) AppleWebKit/537.36 Chrome/130 Safari/537.36'
   const IPAD =
     'Mozilla/5.0 (iPad; CPU OS 12_5 like Mac OS X) AppleWebKit/605.1.15 Version/12.1 Mobile/15E148 Safari/604.1'
+  // Windows PC 的旧 IE 组件名:整机是电脑,后端判 desktop,前端也必须放行
+  const TABLET_PC =
+    'Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1; Tablet PC 2.0; .NET CLR 1.1.4322)'
+  // Sailfish 【不含 Mobile】:只有 Sailfish 规则能识别,删掉前端规则时这条会红
+  const SAILFISH =
+    'Mozilla/5.0 (Linux; U; Sailfish 3.4.0; rv:45.0) Gecko/45.0 Firefox/45.0 SailfishBrowser/1.0'
 
   it.each([
     ['Windows', WIN],
     ['macOS', MAC],
     ['Linux', LINUX],
+    ['Windows Tablet PC(旧 IE 组件名)', TABLET_PC],
   ])('电脑(%s)→ false', (_n, ua) => {
     expect(isMobileOrTabletUA(ua)).toBe(false)
   })
@@ -49,8 +56,16 @@ describe('isMobileOrTabletUA(与后端 app/core/useragent.py 的分类口径一�
     ['Android 手机', ANDROID],
     ['Android 平板(无 Mobile)', ANDROID_TABLET],
     ['iPad', IPAD],
+    ['Sailfish(无 Mobile)', SAILFISH],
   ])('%s → true', (_n, ua) => {
     expect(isMobileOrTabletUA(ua)).toBe(true)
+  })
+
+  it('【与后端同语料】Tablet PC 放行、无 Mobile 的 Sailfish 拦截', () => {
+    // 这两条对应 backend/tests/test_useragent.py 的同名用例:两端口径不一致会让
+    // 「前端禁用了提交、后端其实会放行」或反之
+    expect(isMobileOrTabletUA(TABLET_PC)).toBe(false)
+    expect(isMobileOrTabletUA(SAILFISH)).toBe(true)
   })
 
   it('空 / 无法识别的 UA → false(放行,与后端一致)', () => {
@@ -234,6 +249,18 @@ describe('degradeGeoReport:浏览器给出越界数值时降级为「不可用�
 
   it('正常值原样返回(同一个对象)', () => {
     const g = granted()
+    expect(degradeGeoReport(g)).toBe(g)
+  })
+
+  it.each([
+    ['北纬 90 / 东经 180', { geo_lat: 90, geo_lng: 180 }],
+    ['南纬 90 / 西经 180', { geo_lat: -90, geo_lng: -180 }],
+    ['0,0', { geo_lat: 0, geo_lng: 0 }],
+    ['精度恰好 1e6', { geo_accuracy_m: 1_000_000 }],
+    ['精度 0', { geo_accuracy_m: 0 }],
+    ['负零', { geo_lat: -0, geo_lng: -0 }],
+  ])('边界内(%s)原样保留,不能误降级', (_n, over) => {
+    const g = granted(over)
     expect(degradeGeoReport(g)).toBe(g)
   })
 

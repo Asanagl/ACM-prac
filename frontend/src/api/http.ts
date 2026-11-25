@@ -1,5 +1,7 @@
 import axios from 'axios'
 
+import { safeGet, safeRemove } from '@/utils/storage'
+
 /**
  * 统一 axios 实例。
  * - baseURL 用同源相对路径 /api:开发期由 Vite 代理到 :8000,生产由 Nginx 反代,前端无需感知环境
@@ -16,24 +18,7 @@ const http = axios.create({
   timeout: 10000,
 })
 
-// 浏览器「阻止所有 Cookie/存储」时 localStorage 读写会抛 SecurityError。
-// 这里读不到就当作没有 token:请求照常发出(由后端 401 决定),而不是让所有请求在拦截器里被拒。
-function safeGet(key: string): string | null {
-  try {
-    return localStorage.getItem(key)
-  } catch {
-    return null
-  }
-}
-
-function safeRemove(key: string): void {
-  try {
-    localStorage.removeItem(key)
-  } catch {
-    /* 存储不可用:没有可清除的东西 */
-  }
-}
-
+// 安全读写 localStorage(隐私模式下会抛错,见 utils/storage.ts)
 // 请求拦截:自动注入 JWT
 http.interceptors.request.use((config) => {
   const token = safeGet(TOKEN_KEY)

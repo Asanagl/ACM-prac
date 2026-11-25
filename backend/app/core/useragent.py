@@ -89,7 +89,7 @@ def _os_name(ua: str, device: DeviceClass) -> str | None:
 
 # 顺序敏感:Edge/Opera 的 UA 同时含 "Chrome/" 与 "Safari/",必须先于 Chrome 判断;
 # Chrome 的 UA 含 "Safari/",必须先于 Safari。
-# 版本号严格限 1–6 位:不限制的话,构造 60 位版本号会让解析结果超出 browser 列宽(48),
+# 版本号只取前 1–6 位:不限制的话,构造 60 位版本号会让解析结果超出 browser 列宽(48),
 # 写入时 PostgreSQL 报 StringDataRightTruncation → 公开签到端点 500(审阅 M1)
 _V = r"(\d{1,6})"
 _BROWSERS: tuple[tuple[str, re.Pattern[str]], ...] = (

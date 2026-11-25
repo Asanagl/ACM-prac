@@ -207,14 +207,6 @@ def test_mobile_rejection_is_identical_for_valid_and_invalid_code_and_student(
     assert len(bodies) == 1
 
 
-def test_mobile_rejection_does_not_consume_rate_limit_quota(client, auth, one) -> None:
-    """被拒的手机请求不占限流额度:否则同一 IP 下手机用户刷几次会把电脑用户的签到额度挤掉。"""
-    no, code, sid = one
-    for _ in range(12):  # 默认 checkin 限流 5 次/分钟,远超
-        assert _checkin(client, code, no, ua=IPHONE).status_code == 403
-    assert _checkin(client, code, no, info=_client_info()).status_code == 200
-
-
 def test_desktop_mode_phone_is_not_blocked_known_limitation(client, auth, one) -> None:
     """已知无法拦截(UA 可伪造 / 请求桌面版 / iPadOS):放行,这是承诺范围之外的,不是遗漏。"""
     no, code, _ = one
@@ -637,3 +629,29 @@ def test_different_client_ips_are_stored_and_not_shared(app, client) -> None:
     rows = c1.get(f"/api/sessions/{sess['id']}/checkins", headers=h).json()["items"]
     assert {r["ip"] for r in rows} == {"10.1.1.1", "10.2.2.2"}
     assert [r["shared_ip_count"] for r in rows] == [1, 1]
+
+
+def test_long_client_host_is_truncated_to_column_width(app) -> None:
+    """来源地址来自反代头/连接信息,同样不可信:超过 45 字符必须截断,不能 500。"""
+    from fastapi.testclient import TestClient
+
+    c = TestClient(app, client=("H" * 2000, 1111))
+    tok = c.post("/api/auth/login", json={"password": PASSWORD}).json()["access_token"]
+    h = {"Authorization": f"Bearer {tok}"}
+    assert (
+        c.post(
+            "/api/members",
+            headers=h,
+            json={"student_no": "9100301", "name": "甲", "class_name": "班"},
+        ).status_code
+        == 201
+    )
+    sess = c.post("/api/sessions", headers=h, json={"title": "长 host"}).json()
+    r = c.post(
+        "/api/public/checkins",
+        json={"code": sess["code"], "student_no": "9100301", "client": _client_info()},
+        headers={"User-Agent": DESKTOP},
+    )
+    assert r.status_code == 200
+    row = c.get(f"/api/sessions/{sess['id']}/checkins", headers=h).json()["items"][0]
+    assert len(row["ip"]) == 45

@@ -6,7 +6,7 @@
  * 轮询会永久停止且无任何提示。此前只有 usePolling.ts 里的一段注释守着,删掉超时没有任何测试变红
  * (PR #14 审阅 F3)。
  */
-import type { AxiosAdapter } from 'axios'
+import { AxiosError, type AxiosAdapter } from 'axios'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import http from './http'
@@ -43,5 +43,33 @@ describe('http 实例', () => {
     })
     const res = await http.get('/health', { adapter: okAdapter })
     expect(res.data).toEqual({ ok: true })
+  })
+  it('公开页收到 401:不跳转、不清 token,仍以原错误拒绝(签到页不会被踢走)', async () => {
+    window.history.pushState({}, '', '/checkin')
+    try {
+      const remove = vi.fn()
+      vi.stubGlobal('localStorage', { getItem: () => null, removeItem: remove })
+      const unauthorized: AxiosAdapter = async (config) => {
+        throw new AxiosError(
+          'Request failed with status code 401',
+          'ERR_BAD_REQUEST',
+          config,
+          null,
+          {
+            data: { detail: '未认证' },
+            status: 401,
+            statusText: 'Unauthorized',
+            headers: {},
+            config,
+          },
+        )
+      }
+      await expect(http.get('/public/checkins', { adapter: unauthorized })).rejects.toMatchObject({
+        response: { status: 401 },
+      })
+      expect(remove).not.toHaveBeenCalled()
+    } finally {
+      window.history.pushState({}, '', '/')
+    }
   })
 })
