@@ -27,7 +27,9 @@ class _MigrationSettings(BaseSettings):
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # 默认 disable_existing_loggers=True 会把应用已创建的 logger 全部静默禁用
+    # (见 tests/test_logging.py)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 config.set_main_option("sqlalchemy.url", _MigrationSettings().database_url)
 

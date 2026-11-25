@@ -32,7 +32,9 @@ class CheckinResult:
         self.session_title = session_title
 
 
-def public_checkin(db: OrmSession, code: str, student_no: str) -> CheckinResult:
+def public_checkin(
+    db: OrmSession, code: str, student_no: str, client_columns: dict | None = None
+) -> CheckinResult:
     sess = session_service.resolve_public_session(db, code)
     if sess is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND_DETAIL)
@@ -54,6 +56,9 @@ def public_checkin(db: OrmSession, code: str, student_no: str) -> CheckinResult:
             member_id=member.id,
             student_no=member.student_no,  # 冗余快照(CLAUDE.md 决策 9)
             name=member.name,
+            # 客户端信息只随【成功入库的这一次】写入;重复签到走 ON CONFLICT DO NOTHING,
+            # 不会覆盖首次记录(issue #15)
+            **(client_columns or {}),
         )
         .on_conflict_do_nothing(
             constraint="uq_checkin_session_member",

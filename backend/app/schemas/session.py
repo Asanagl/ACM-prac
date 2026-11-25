@@ -64,6 +64,23 @@ class CheckinOut(BaseModel):
     student_no: str
     name: str
     created_at: datetime
+    # ---- 签到端信息(issue #15):仅管理端返回;全部是客户端自报/可伪造的线索 ----
+    ip: str | None = None
+    user_agent: str | None = None
+    os: str | None = None
+    browser: str | None = None
+    device_id: str | None = None
+    geo_lat: float | None = None
+    geo_lng: float | None = None
+    geo_accuracy_m: int | None = None
+    geo_status: str | None = None
+    # 同一场次内,与本行使用同一 device_id / 同一 ip 的【不同学号】数(含本人);无该信息时为 None
+    shared_device_count: int | None = None
+    shared_ip_count: int | None = None
+
+
+class ClientInfoClearOut(BaseModel):
+    cleared: int
 
 
 class CheckinPage(BaseModel):
