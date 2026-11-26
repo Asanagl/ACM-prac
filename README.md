@@ -2,6 +2,8 @@
 
 签到 + 抽签 + 数据看板 —— Vue3 + FastAPI + PostgreSQL + Redis 全栈 MVP,真实部署(Docker Compose + Caddy 自动 HTTPS)。
 
+> 项目定位、技术构成与已知限制见 [docs/PROJECT-BRIEF.md](./docs/PROJECT-BRIEF.md)。
+>
 > 项目按阶段交付:P0 骨架 → P8 真实部署已完成;生产环境的压测未留存可复核的输出,因此**不发布压测数字**(见「压测真实数据」)。架构决策、开发约定与服务器红线见 [CLAUDE.md](./CLAUDE.md)。
 
 ## 本地一键启动
